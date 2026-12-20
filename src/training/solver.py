@@ -45,8 +45,9 @@ class MagiSolver:
             batch_perms, sym_ids = self.env.conjugate_all(rel_perm, num_syms=num_syms)
 
         feats = self.env.extract_features(batch_perms)
-        use_bf16 = self.env.device.type == "cuda"
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        use_amp = self.env.device.type == "cuda"
+        amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
             out = self.model(feats)
 
         exp_v = self.model.expected_value(out["v_logits"], feats["parity"])  # (M,)
@@ -197,7 +198,8 @@ def batch_rollout_eval(
     """
     was_training = model.training
     model.eval()
-    use_bf16 = env.device.type == "cuda"
+    use_amp = env.device.type == "cuda"
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
 
     all_starts = []
     all_depths = []
@@ -232,7 +234,7 @@ def batch_rollout_eval(
         visited_hashes[active_idx, step] = cur_hashes
 
         feats = env.extract_features(active_states)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
             out = model(feats)
 
         exp_q = model.expected_q(out["q_logits"], feats["parity"])

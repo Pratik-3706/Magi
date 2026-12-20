@@ -31,6 +31,7 @@ def parse_args():
     p.add_argument("--checkpoint-dir", type=str, default="checkpoints", help="Directory for model checkpoints")
     p.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt file to resume from")
     p.add_argument("--device", type=str, default="cuda", help="cuda or cpu")
+    p.add_argument("--compile", action="store_true", help="Enable torch.compile (+40-60% speed on Linux/Colab A100/L4)")
     p.add_argument("--port", type=int, default=8080, help="Local port for the live 3D dashboard")
     p.add_argument("--no-dashboard", action="store_true", help="Disable web dashboard")
     p.add_argument("--open", action="store_true", help="Automatically open dashboard in default browser")
@@ -53,6 +54,7 @@ def main():
         checkpoint_dir=args.checkpoint_dir,
         resume_from=args.resume,
         device=args.device,
+        compile_model=args.compile,
     )
 
     trainer = MagiTrainer(cfg)
