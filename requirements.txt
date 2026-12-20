@@ -1,0 +1,4 @@
+numpy
+pytest
+# Install CUDA PyTorch matching your GPU driver:
+# pip install torch --index-url https://download.pytorch.org/whl/cu126

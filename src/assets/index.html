@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MAGI — Standalone Neural Cube Solver</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimalistic Top Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-title">MAGI</div>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <div class="brand-sub" id="brand-sub">Connecting to trainer...</div>
+        <div class="status-pill">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">connecting</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="btn" id="btn-pause">Pause</button>
+        <button class="btn btn-primary" id="btn-save">Save Checkpoint</button>
+      </div>
+    </header>
+
+    <!-- Live KPI Strip -->
+    <section class="kpi-strip">
+      <div class="kpi-card">
+        <div class="kpi-label">Step</div>
+        <div class="kpi-val" id="kpi-step">0</div>
+        <div class="kpi-sub" id="kpi-step-sub">--</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Curriculum</div>
+        <div class="kpi-val" id="kpi-depth">--</div>
+        <div class="kpi-sub" id="kpi-depth-sub">target d=26</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Solve Rate</div>
+        <div class="kpi-val" id="kpi-solve">--</div>
+        <div class="kpi-sub" id="kpi-solve-sub">zero-search eval</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Cube Physics</div>
+        <div class="kpi-val" id="kpi-phys">--</div>
+        <div class="kpi-sub" id="kpi-phys-sub">world model</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Throughput</div>
+        <div class="kpi-val" id="kpi-speed">--</div>
+        <div class="kpi-sub" id="kpi-speed-sub">cubes / sec</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">GPU VRAM</div>
+        <div class="kpi-val" id="kpi-vram">--</div>
+        <div class="kpi-sub" id="kpi-vram-sub">VRAM</div>
+      </div>
+    </section>
+
+    <!-- Tab Bar -->
+    <nav class="tabs-bar">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="arena">3D Cube Arena</button>
+        <button class="tab-btn" data-tab="manual">Manual Lab (Best Loss)</button>
+        <button class="tab-btn" data-tab="metrics">Metrics &amp; Graphs</button>
+        <button class="tab-btn" data-tab="diagnostics">Model &amp; Depths</button>
+      </div>
+      <div class="phase-badge" id="phase-badge">Initializing</div>
+    </nav>
+
+    <!-- TAB 1: Live 3D Cube Arena -->
+    <main class="tab-panel active" id="tab-arena">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <span class="section-title">Live AI Solves During Training</span>
+          <span class="muted-note" id="showcase-sync-label">Waiting for first evaluation...</span>
+        </div>
+        <div class="toolbar-right">
+          <label class="control-inline">
+            <input type="checkbox" id="toggle-autosync" checked />
+            Auto-sync
+          </label>
+          <label class="control-inline">
+            Speed
+            <input type="range" id="speed-slider" min="1" max="10" value="6" />
+          </label>
+          <button class="btn btn-sm" id="btn-replay-all">Replay All</button>
+        </div>
+      </div>
+
+      <div class="cube-grid" id="showcase-grid"></div>
+
+      <!-- Interactive Live Sandbox -->
+      <section class="sandbox-card">
+        <div class="cube-canvas-wrap">
+          <canvas id="sandbox-canvas"></canvas>
+          <div class="cube-hud">
+            <span id="sb-step">0 / 0</span>
+            <span>Drag to orbit 3D</span>
+          </div>
+        </div>
+
+        <div class="sandbox-controls">
+          <div>
+            <div class="section-title">Interactive 3D Test Cube (Zero Search)</div>
+            <div class="muted-note">Scramble a fresh cube and watch the live MagiNet weights solve it right now.</div>
+          </div>
+
+          <div class="control-row">
+            <label class="control-inline">
+              Depth: <strong id="sb-depth-val" style="color: var(--text); font-family: var(--mono)">8</strong>
+              <input type="range" id="sb-depth" min="1" max="26" value="8" />
+            </label>
+            <label class="control-inline">
+              Mode:
+              <select id="sb-mode">
+                <option value="solve">Scrambled → Solved</option>
+                <option value="scramble">Solved → Scrambled</option>
+                <option value="random_ab">Random A → Random B</option>
+              </select>
+            </label>
+            <label class="control-inline">
+              3D Views:
+              <select id="sb-syms">
+                <option value="1">1 (Raw)</option>
+                <option value="8" selected>8 (Equivariant)</option>
+                <option value="48">48 (Full O_h)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="control-row">
+            <button class="btn btn-primary" id="btn-sb-solve">Scramble &amp; Watch AI Solve</button>
+            <button class="btn btn-sm" id="btn-sb-play">Play</button>
+            <button class="btn btn-sm" id="btn-sb-pause">Pause</button>
+            <button class="btn btn-sm" id="btn-sb-step">Step</button>
+            <button class="btn btn-sm" id="btn-sb-replay">Replay</button>
+          </div>
+
+          <div class="sandbox-meta">
+            <div class="mini-stat"><div class="k">Result</div><div class="v" id="sb-status">--</div></div>
+            <div class="mini-stat"><div class="k">Est. Dist d̂</div><div class="v" id="sb-dist">--</div></div>
+            <div class="mini-stat"><div class="k">Solve Time</div><div class="v" id="sb-time">--</div></div>
+            <div class="mini-stat"><div class="k">Scramble</div><div class="v" id="sb-scramble" style="font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">--</div></div>
+          </div>
+
+          <div>
+            <div class="muted-note" style="margin-bottom: 5px;">AI Predicted Move Sequence:</div>
+            <div class="cube-moves-strip" id="sb-moves">
+              <span class="muted-note">Click "Scramble &amp; Watch AI Solve" above.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 2: Manual Lab (Best-Loss Model + Custom Scrambler + Both Directions + Table) -->
+    <section class="tab-panel" id="tab-manual">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <span class="section-title">Manual Cube Scrambler &amp; Best-Loss Tester</span>
+          <span class="best-loss-pill" id="ml-best-pill">Best-Loss Model: loading...</span>
+        </div>
+        <div class="toolbar-right">
+          <label class="control-inline">
+            Model:
+            <select id="ml-model-source">
+              <option value="best_loss" selected>Best-Loss Weights</option>
+              <option value="live">Live Training Weights</option>
+            </select>
+          </label>
+          <label class="control-inline">
+            3D Views:
+            <select id="ml-syms">
+              <option value="1">1 (Raw)</option>
+              <option value="8" selected>8 (Equivariant)</option>
+              <option value="48">48 (Full O_h)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="manual-layout">
+        <!-- Left: Interactive Cube Builder & Playback -->
+        <div class="panel-card" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="cube-card-head">
+            <span class="cube-card-title" id="ml-cube-mode-title">Your Cube (Manual Scramble)</span>
+            <span class="muted-note" id="ml-move-count" style="font-family:var(--mono)">0 moves</span>
+          </div>
+
+          <div class="cube-canvas-wrap">
+            <canvas id="ml-main-canvas"></canvas>
+            <div class="cube-hud">
+              <span id="ml-hud-step">Manual mode</span>
+              <span id="ml-hud-dist">Drag to orbit</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="muted-note">Turn faces manually (or press keys U R F D L B · Shift for prime '):</div>
+            <div class="manual-move-grid" id="ml-move-buttons"></div>
+          </div>
+
+          <div class="control-row">
+            <button class="btn btn-sm" id="ml-undo">Undo</button>
+            <button class="btn btn-sm" id="ml-rand1">+1 Random</button>
+            <button class="btn btn-sm" id="ml-rand5">+5 Random</button>
+            <button class="btn btn-sm" id="ml-reset">Reset Solved</button>
+          </div>
+
+          <div class="control-row">
+            <input class="text-input" id="ml-text-moves" type="text" placeholder="Type moves e.g. R U R' U' F2" />
+            <button class="btn btn-sm" id="ml-apply-text">Apply</button>
+          </div>
+
+          <div>
+            <div class="muted-note" style="margin-bottom:5px;">Your Scramble Sequence:</div>
+            <div class="cube-moves-strip" id="ml-your-moves">
+              <span class="muted-note">Solved cube — click face buttons above to scramble!</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Test Both Directions + Target Preview + Results Table -->
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div class="panel-card" style="display:flex; flex-direction:column; gap:14px;">
+            <div>
+              <div class="section-title">Test the Best-Loss Model on Your Exact Scramble</div>
+              <div class="muted-note">Only the 54 sticker colors are sent to MagiNet — never your move history.</div>
+            </div>
+
+            <div class="manual-action-row">
+              <button class="btn btn-primary" id="ml-run-solve">
+                My Scramble ⟹ Solve
+              </button>
+              <button class="btn btn-outline-strong" id="ml-run-target">
+                Solved ⟹ My Scramble
+              </button>
+            </div>
+
+            <div class="manual-preview-row">
+              <div class="cube-canvas-wrap">
+                <canvas id="ml-target-canvas"></canvas>
+                <div class="cube-hud">
+                  <span id="ml-target-label">Target Cube</span>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
+                <div class="sandbox-meta">
+                  <div class="mini-stat"><div class="k">Result</div><div class="v" id="ml-res-status">--</div></div>
+                  <div class="mini-stat"><div class="k">AI Steps</div><div class="v" id="ml-res-steps">--</div></div>
+                  <div class="mini-stat"><div class="k">Est. Dist d̂</div><div class="v" id="ml-res-dist">--</div></div>
+                  <div class="mini-stat"><div class="k">Time</div><div class="v" id="ml-res-time">--</div></div>
+                </div>
+
+                <div class="control-row">
+                  <button class="btn btn-sm" id="ml-play">Play</button>
+                  <button class="btn btn-sm" id="ml-pause">Pause</button>
+                  <button class="btn btn-sm" id="ml-step">Step</button>
+                  <button class="btn btn-sm" id="ml-replay">Replay</button>
+                  <button class="btn btn-sm" id="ml-back-edit">Back to My Scramble</button>
+                </div>
+
+                <div>
+                  <div class="muted-note" style="margin-bottom:4px;">AI Predicted Moves:</div>
+                  <div class="cube-moves-strip" id="ml-ai-moves">
+                    <span class="muted-note">Scramble the cube on the left and click a mode above.</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Manual Test Results Table -->
+          <div class="panel-card">
+            <div class="cube-card-head">
+              <span class="section-title">Manual Test Runs Table (Best-Loss Benchmark)</span>
+              <button class="btn btn-sm" id="ml-clear-table">Clear Table</button>
+            </div>
+            <div class="table-wrap">
+              <table class="depth-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Direction</th>
+                    <th>Model</th>
+                    <th>Your Scramble</th>
+                    <th>AI Solution</th>
+                    <th>Steps</th>
+                    <th>Time</th>
+                    <th>Result</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="ml-results-tbody">
+                  <tr><td colspan="9" class="muted-note">No manual tests run yet — scramble the cube and click either button above.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Live Metrics & Graphs -->
+    <section class="tab-panel" id="tab-metrics">
+      <div class="charts-grid">
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Loss Curves</span>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#f2f2f3"></span>Total</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#e5533d"></span>Q</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#4ade80"></span>Value</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#eab308"></span>Policy</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#71717a"></span>World</span>
+            </div>
+          </div>
+          <canvas class="chart-canvas" id="chart-losses"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Zero-Search Solve Rate Over Training (%)</span>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#4ade80"></span>Overall Solve %</span>
+            </div>
+          </div>
+          <canvas class="chart-canvas" id="chart-solve"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Solve Rate by Scramble Depth</span>
+            <div class="chart-legend">
+              <span class="legend-item">Live zero-search evaluation</span>
+            </div>
+          </div>
+          <canvas class="chart-canvas" id="chart-depth"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">World-Model Cube Physics Accuracy (%)</span>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#f2f2f3"></span>20-Cubie Acc</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#71717a"></span>Exact Cube Acc</span>
+            </div>
+          </div>
+          <canvas class="chart-canvas" id="chart-physics"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Model Specs & Per-Depth Table -->
+    <section class="tab-panel" id="tab-diagnostics">
+      <div class="diag-grid">
+        <div class="panel-card">
+          <div class="section-title">MagiNet Architecture &amp; Training State</div>
+          <div class="spec-list" id="spec-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-title">Per-Depth Zero-Search Breakdown</div>
+          <table class="depth-table">
+            <thead>
+              <tr>
+                <th>Depth</th>
+                <th>Solve %</th>
+                <th>Mastery</th>
+                <th>Avg Moves</th>
+              </tr>
+            </thead>
+            <tbody id="depth-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/cube3d.js"></script>
+  <script src="/dashboard.js"></script>
+</body>
+</html>
