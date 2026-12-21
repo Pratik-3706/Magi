@@ -80,8 +80,7 @@ def main():
             trainer.bridge.last_checkpoint = args.checkpoint
         with trainer.bridge.gpu_lock:
             trainer.run_eval_and_showcase(readonly=True)
-        if trainer.env.device.type == "cuda":
-            trainer.solver.enable_fast()
+        trainer.solver.enable_fast()
         server = DashboardServer(trainer.bridge, host="127.0.0.1", port=args.port)
         url = server.start()
         print(f"[Magi] Inference 3D UI live at {url} (Press Ctrl+C to quit)", flush=True)
@@ -93,7 +92,7 @@ def main():
         return
 
     env, model, ckpt = load_model(args.checkpoint, device=args.device)
-    solver = MagiSolver(env, model, fast=(env.device.type == "cuda"))
+    solver = MagiSolver(env, model, fast=True)
     print(f"[Magi] Loaded {args.checkpoint} ({model.count_parameters():,} params, step={ckpt.get('step', '?')})")
 
     if args.colors:

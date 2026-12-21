@@ -33,7 +33,7 @@ Current Cube (A) + Target Cube (B)
 20 Cubies + 48 Colors + QTM Parity  ──►  EmbeddingBag Encoder (dim 1280)
         │
         ▼
-6 Pre-RMSNorm SwiGLU Blocks (looped 4x = 24 effective layers, input anchor skip)
+6 Pre-RMSNorm SwiGLU Blocks (looped 2x = 12 effective layers, input anchor skip)
         │
         ├──► Policy Head (12)       next move logits (QTM-12)
         ├──► Value Head (27)        distance distribution (0..26, HL-Gauss + parity mask)
