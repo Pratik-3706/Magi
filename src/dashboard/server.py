@@ -7,7 +7,6 @@ requests directly to `DashboardBridge` (or a standalone trained checkpoint).
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
-import os
 from pathlib import Path
 import threading
 from urllib.parse import urlparse
@@ -39,7 +38,10 @@ def _make_handler(bridge):
             mime, _ = mimetypes.guess_type(str(safe_path))
             data = safe_path.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8")
+            ctype = mime or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                ctype = f"{ctype}; charset=utf-8"
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()

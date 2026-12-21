@@ -28,7 +28,8 @@ import torch
 import torch.nn.functional as F
 
 from src.cube.env import GPUCubeEnv
-from src.cube.moves import MOVES, MOVE_NAMES
+from src.cube.moves import MOVES
+from src.models.checkpoint import load_checkpoint_data
 from src.models.magi_net import MagiConfig, MagiNet
 from src.training.losses import hl_gauss_targets, distributional_cross_entropy
 from src.training.solver import (
@@ -332,7 +333,7 @@ class MagiPostTrainer:
             cfg.compile_model = False
 
         # Load trained base checkpoint
-        ckpt = torch.load(cfg.init_checkpoint, map_location=self.device, weights_only=False)
+        ckpt = load_checkpoint_data(cfg.init_checkpoint, map_location=self.device)
         mcfg = MagiConfig(**ckpt["model_config"])
         if self.device.type == "cuda" and vram_gb >= 12.0:
             mcfg.grad_checkpoint = False
@@ -1006,7 +1007,7 @@ class MagiPostTrainer:
             # End of round: promote best weights to rollout generator if validation improved!
             best_p = os.path.join(cfg.output_dir, "magi_v25_best.pt")
             if os.path.exists(best_p) and rnd < cfg.rounds:
-                best_ckpt = torch.load(best_p, map_location=self.device, weights_only=False)
+                best_ckpt = load_checkpoint_data(best_p, map_location=self.device)
                 self.gen_model.load_state_dict(best_ckpt["model_state"])
                 print(
                     f"[Round {rnd} -> {rnd + 1}] Promoted magi_v25_best.pt "

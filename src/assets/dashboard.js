@@ -490,7 +490,7 @@
           colors,
           model_source: $("ml-model-source").value,
           num_syms: Number($("ml-syms").value),
-          restarts: 2,
+          restarts: 3,
         }),
       });
       const tr = await resp.json();

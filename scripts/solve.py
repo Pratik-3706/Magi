@@ -12,9 +12,10 @@ if REPO_ROOT not in sys.path:
 
 from src.cube.env import GPUCubeEnv
 from src.cube.moves import MOVE_NAMES
+from src.models.checkpoint import load_checkpoint_data
 from src.models.magi_net import MagiConfig, MagiNet
 from src.training.solver import MagiSolver
-from src.training.trainer import DashboardBridge, MagiTrainer, TrainConfig
+from src.training.trainer import MagiTrainer, TrainConfig
 from src.dashboard.server import DashboardServer
 
 
@@ -35,7 +36,7 @@ def parse_move_string(text: str) -> list[int]:
 
 def load_model(checkpoint_path: str, device: str = "cuda"):
     env = GPUCubeEnv(device)
-    ckpt = torch.load(checkpoint_path, map_location=env.device, weights_only=False)
+    ckpt = load_checkpoint_data(checkpoint_path, map_location=env.device)
     mcfg = MagiConfig(**ckpt["model_config"])
     model = MagiNet(mcfg).to(env.device)
     model.load_state_dict(ckpt["model_state"])
@@ -62,7 +63,7 @@ def main():
     args = parse_args()
 
     if args.ui:
-        ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint_data(args.checkpoint, map_location="cpu")
         preset = ckpt["model_config"].get("name", "fast")
         trainer = MagiTrainer(TrainConfig(preset=preset, resume_from=args.checkpoint, device=args.device))
         with trainer.bridge.lock:

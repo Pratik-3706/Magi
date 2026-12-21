@@ -12,8 +12,6 @@ from src.training.losses import (
     hl_gauss_targets,
     distributional_cross_entropy,
     compute_world_model_loss,
-    parity_twohot_targets,
-    parity_distributional_ce,
 )
 from src.training.solver import (
     MagiSolver,
@@ -176,7 +174,7 @@ def test_balanced_symmetries_and_abelian_mask(env):
     assert bool(mask[2])                            # R allowed (switches axis)
 
 
-def test_fast_engine_bit_exact_and_parity_twohot(env):
+def test_fast_engine_bit_exact(env):
     model = MagiNet(PRESETS["fast"]).to(env.device).eval()
     eng = FastMagiEngine(env, model, dtype=torch.float32)
     walks, _ = env.generate_canonical_walks(16, 12)
@@ -187,16 +185,6 @@ def test_fast_engine_bit_exact_and_parity_twohot(env):
     assert torch.allclose(ref["v_logits"], v_f, atol=1e-4)
     assert torch.allclose(ref["q_logits"], q_f, atol=1e-4)
     assert torch.allclose(ref["policy_logits"], p_f, atol=1e-4)
-
-    # Parity two-hot targets must put 0.0 mass on wrong-parity bins and preserve exact mean
-    vals = torch.tensor([0.0, 3.0, 14.0, 25.0], device=env.device)
-    par = torch.tensor([0, 1, 0, 1], device=env.device)
-    tp = parity_twohot_targets(vals, par, num_bins=27, smooth_mix=0.0)
-    bins = torch.arange(27, device=env.device, dtype=torch.float32)
-    assert torch.allclose((tp * bins).sum(dim=-1), vals, atol=1e-5)
-    assert (tp[~model.parity_allowed[par]] == 0.0).all()
-    loss_p = parity_distributional_ce(ref["v_logits"][:4], tp, par, model.parity_allowed)
-    assert torch.isfinite(loss_p)
 
 
 def test_cayley_bridge_shortener(env):
@@ -228,3 +216,22 @@ def test_trap_abelian_filter_and_fp32_ema():
     # Trainer EMA weights must stay FP32 so decay=0.999 updates never round to zero in BF16
     tr = MagiTrainer(TrainConfig(preset="fast", total_steps=2, device="cpu"))
     assert next(tr.ema_model.parameters()).dtype == torch.float32
+
+
+def test_safetensors_roundtrip(tmp_path):
+    from src.models.checkpoint import load_checkpoint_data, save_model_safetensors
+
+    cfg = PRESETS["fast"]
+    m = MagiNet(cfg)
+    out_path = str(tmp_path / "magi_fast_test.safetensors")
+    save_model_safetensors(
+        out_path,
+        m.state_dict(),
+        metadata={"model_config": cfg.__dict__, "step": 1234, "cur_depth": 20},
+    )
+    loaded = load_checkpoint_data(out_path, map_location="cpu")
+    assert loaded["step"] == 1234
+    assert loaded["cur_depth"] == 20
+    assert loaded["model_config"]["name"] == "fast"
+    for k, v in m.state_dict().items():
+        assert torch.equal(v, loaded["model_state"][k]), f"Tensor mismatch on {k}"

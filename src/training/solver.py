@@ -10,7 +10,6 @@ masking and exact visited-state trajectory taboo.
 import math
 import time
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 from src.cube.env import GPUCubeEnv

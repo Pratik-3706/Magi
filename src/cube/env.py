@@ -12,7 +12,7 @@ Key capabilities of `GPUCubeEnv`:
 import numpy as np
 import torch
 
-from src.cube.moves import MOVES, MOVE_NAMES, INVERSE_MOVE
+from src.cube.moves import MOVES, INVERSE_MOVE
 from src.cube.symmetries import (
     CENTER_SLOTS,
     NON_CENTER_SLOTS,

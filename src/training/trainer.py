@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from src.cube.env import GPUCubeEnv
 from src.cube.moves import MOVE_NAMES
+from src.models.checkpoint import load_checkpoint_data
 from src.models.magi_net import MagiConfig, MagiNet, PRESETS
 from src.training.losses import (
     hl_gauss_targets,
@@ -241,7 +242,7 @@ class DashboardBridge:
                 res = solver.solve(
                     cur,
                     target_state=tgt,
-                    max_steps=max(45, depth * 2 + 16),
+                    max_steps=max(80, depth * 2 + 16),
                     num_syms=num_syms,
                     restarts=restarts,
                 )
@@ -776,7 +777,7 @@ class MagiTrainer:
             pass
 
     def load_checkpoint(self, path: str, weights_only_init: bool = False):
-        ckpt = torch.load(path, map_location=self.device, weights_only=False)
+        ckpt = load_checkpoint_data(path, map_location=self.device)
         self._raw_model.load_state_dict(ckpt["model_state"])
         if "ema_state" in ckpt:
             self.ema_model.load_state_dict(ckpt["ema_state"])
