@@ -39,6 +39,28 @@ from src.training.solver import (
 )
 
 
+def _abelian_step(ax: int, q0: int, q1: int, move: int) -> tuple[int, int, int]:
+    """Advance exact Abelian same-axis state (ax, q0, q1) by `move`."""
+    m_ax = _MOVE_AXIS_LIST[move]
+    m_hi = _MOVE_IS_HI_LIST[move]
+    m_del = _MOVE_DELTA_LIST[move]
+    if m_ax == ax:
+        return m_ax, (q0 + m_del * (1 - m_hi)) & 3, (q1 + m_del * m_hi) & 3
+    return m_ax, (m_del * (1 - m_hi)) & 3, (m_del * m_hi) & 3
+
+
+def _is_abelian_valid(ax: int, q0: int, q1: int, move: int) -> bool:
+    """Return True iff `move` is allowed by the inference Abelian non-cancellation mask."""
+    m_ax = _MOVE_AXIS_LIST[move]
+    if m_ax != ax:
+        return True
+    m_hi = _MOVE_IS_HI_LIST[move]
+    m_del = _MOVE_DELTA_LIST[move]
+    nq0 = (q0 + m_del * (1 - m_hi)) & 3
+    nq1 = (q1 + m_del * m_hi) & 3
+    return (_NORM4_LIST[nq0] + _NORM4_LIST[nq1]) == (_NORM4_LIST[q0] + _NORM4_LIST[q1] + 1)
+
+
 @dataclass
 class PostTrainConfig:
     init_checkpoint: str
@@ -628,37 +650,54 @@ class MagiPostTrainer:
             g_L = int(len_nk_cpu[n, 0]) if g_ok else T
             if (not g_ok) or (g_L >= L_star + 5):
                 g_moves = trajs_nk_cpu[n, 0, :g_L].tolist()
-                # 1. Exact first divergence point from winning highway
-                div_t = 0
-                while div_t < min(len(g_moves), L_star) and g_moves[div_t] == w_moves[div_t]:
-                    div_t += 1
-                if div_t < min(len(g_moves), L_star):
-                    rem = L_star - div_t
-                    if 1 <= rem <= 26 and g_moves[div_t] != w_moves[div_t]:
-                        tp_states.append(w_np[div_t])
+                w_keys = {w_np[j].tobytes(): j for j in range(L_star + 1)}
+                max_g = min(len(g_moves), L_star + 16)
+                g_np = _replay_seq_np(roots_np[n], g_moves[:max_g])
+
+                # 1. Find the LAST point where greedy is still on the highway with equal-or-better
+                #    progress (j >= t), skipping harmless commuting swaps or equal-cost detours!
+                ax, q0, q1 = -1, 0, 0
+                div_t, div_j = -1, -1
+                div_ab = (-1, 0, 0)
+                ab_states: list[tuple[int, int, int]] = []
+                for t in range(max_g):
+                    ab_states.append((ax, q0, q1))
+                    j = w_keys.get(g_np[t].tobytes(), -1)
+                    if j >= t and j < L_star:
+                        div_t, div_j, div_ab = t, j, (ax, q0, q1)
+                    ax, q0, q1 = _abelian_step(ax, q0, q1, g_moves[t])
+
+                if div_t >= 0 and g_moves[div_t] != w_moves[div_j]:
+                    rem = L_star - div_j
+                    # Only keep traps whose good move is actually legal under inference's Abelian mask
+                    if 1 <= rem <= 25 and _is_abelian_valid(div_ab[0], div_ab[1], div_ab[2], w_moves[div_j]):
+                        tp_states.append(w_np[div_j])
                         tp_dists.append(rem)
-                        tp_good.append(w_moves[div_t])
+                        tp_good.append(w_moves[div_j])
                         tp_bad.append(g_moves[div_t])
 
-                # 2. Cross-bridge check in pure NumPy: any wandering state g_t within 1 step of highway w_j!
-                if div_t + 1 < len(g_moves):
-                    g_np = _replay_seq_np(roots_np[n], g_moves[: min(len(g_moves), div_t + 16)])
-                    w_keys = {w_np[j].tobytes(): j for j in range(L_star + 1)}
-                    g_sub = g_np[div_t + 1 : -1]
+                # 2. Cross-bridge check in pure NumPy: wandering states g_t within 1 LEGAL forward step
+                #    of strictly further highway progress (j > div_j), never rewarding blocked backtracks!
+                if div_t >= 0 and div_t + 1 < max_g:
+                    end_g = min(max_g, div_t + 16)
+                    g_sub = g_np[div_t + 1 : end_g]
                     if g_sub.shape[0] > 0:
                         g_nbrs = g_sub[:, _MOVES_NP]  # (S, 12, 54)
                         bridged = 0
                         for off in range(g_sub.shape[0]):
                             gt_idx = div_t + 1 + off
                             g_bad_m = g_moves[gt_idx]
-                            best_j, best_a = -1, -1
+                            g_ax, g_q0, g_q1 = ab_states[gt_idx]
+                            best_j, best_a = div_j, -1  # require strictly forward progress (j > div_j)
                             for a in range(12):
+                                if a == g_bad_m or not _is_abelian_valid(g_ax, g_q0, g_q1, a):
+                                    continue
                                 j = w_keys.get(g_nbrs[off, a].tobytes(), -1)
-                                if j > best_j and a != g_bad_m:
+                                if j > best_j:
                                     best_j, best_a = j, a
-                            if best_j >= 0:
+                            if best_a >= 0:
                                 rem = 1 + (L_star - best_j)
-                                if 1 <= rem <= 26:
+                                if 1 <= rem <= 25:
                                     tp_states.append(g_sub[off])
                                     tp_dists.append(rem)
                                     tp_good.append(best_a)
@@ -765,14 +804,22 @@ class MagiPostTrainer:
             out = self.train_model(feats)
 
             # 1. V & Q loss strictly on infinite fresh walks (exact v2 HL-Gauss -> zero collapse!)
+            #    Mask Q loss on d == 26 because bin 27 doesn't exist: clamping d+1 -> 26 places bad moves
+            #    on an even bin that expected_q() strips for odd neighbors, collapsing all 12 actions to 25.0.
             y_v = fr_depths.float().clamp(0.0, max_b)
             v_probs = hl_gauss_targets(y_v, num_bins=self.model.config.num_bins, sigma=0.65)
             loss_v = distributional_cross_entropy(out["v_logits"][:n_fr], v_probs)
 
-            y_q = (y_v.unsqueeze(1) + 1.0).clamp(max=max_b).expand(n_fr, 12).clone()
-            y_q[torch.arange(n_fr, device=self.device), fr_moves] = (y_v - 1.0).clamp(min=0.0)
-            q_probs = hl_gauss_targets(y_q, num_bins=self.model.config.num_bins, sigma=0.65)
-            loss_q = distributional_cross_entropy(out["q_logits"][:n_fr], q_probs)
+            q_mask = fr_depths < int(max_b)
+            if q_mask.any():
+                yv_q = y_v[q_mask]
+                fm_q = fr_moves[q_mask]
+                y_q = (yv_q.unsqueeze(1) + 1.0).expand(-1, 12).clone()
+                y_q[torch.arange(yv_q.shape[0], device=self.device), fm_q] = (yv_q - 1.0).clamp(min=0.0)
+                q_probs = hl_gauss_targets(y_q, num_bins=self.model.config.num_bins, sigma=0.65)
+                loss_q = distributional_cross_entropy(out["q_logits"][:n_fr][q_mask], q_probs)
+            else:
+                loss_q = torch.zeros((), device=self.device)
 
             # 2. Policy CE across ALL states (fresh walks + shortened highways + traps)
             loss_pi_fr = F.cross_entropy(out["policy_logits"][:n_fr].float(), fr_moves, label_smoothing=0.01)

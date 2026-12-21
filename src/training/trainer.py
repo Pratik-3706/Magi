@@ -291,10 +291,8 @@ class MagiTrainer:
         self.model = MagiNet(self.model_cfg).to(self.device)
         self._raw_model = self.model
 
-        # Compact half-precision EMA target model (half VRAM, zero gradients)
-        self.ema_model = MagiNet(self.model_cfg).to(
-            device=self.device, dtype=self.amp_dtype if self.use_cuda else torch.float32
-        )
+        # FP32 EMA target model (avoids BF16 rounding stagnation with decay=0.999; runs autocast in forward)
+        self.ema_model = MagiNet(self.model_cfg).to(device=self.device, dtype=torch.float32)
         self.ema_model.eval()
         self._sync_ema(decay=0.0)
 
@@ -482,20 +480,26 @@ class MagiTrainer:
                 is_hard[:n_hard] = True
 
         # Prepare targets
+        q_mask = None
         if use_bellman:
             y_v, y_q, pi_target = self._compute_bellman_targets(states, depths, walk_moves, is_hard)
             v_probs = hl_gauss_targets(y_v, num_bins=self.model_cfg.num_bins, sigma=0.65)
             q_probs = hl_gauss_targets(y_q, num_bins=self.model_cfg.num_bins, sigma=0.65)
         else:
-            # Sharp, high-throughput canonical self-supervised targets (optimal for d <= 17)
+            # Sharp, high-throughput canonical self-supervised targets (mask d==max_b for Q to avoid bin-26 collapse)
             max_b = float(self.model_cfg.num_bins - 1)
             y_v = depths.float().clamp(0.0, max_b)
             v_probs = hl_gauss_targets(y_v, num_bins=self.model_cfg.num_bins, sigma=0.65)
 
-            y_q = (y_v.unsqueeze(1) + 1.0).clamp(max=max_b).expand(B, 12).clone()
-            b_idx = torch.arange(B, device=self.device)
-            y_q[b_idx, walk_moves] = (y_v - 1.0).clamp(min=0.0)
-            q_probs = hl_gauss_targets(y_q, num_bins=self.model_cfg.num_bins, sigma=0.65)
+            q_mask = depths < int(max_b)
+            if q_mask.any():
+                yv_q = y_v[q_mask]
+                wm_q = walk_moves[q_mask]
+                y_q = (yv_q.unsqueeze(1) + 1.0).expand(-1, 12).clone()
+                y_q[torch.arange(yv_q.shape[0], device=self.device), wm_q] = (yv_q - 1.0).clamp(min=0.0)
+                q_probs = hl_gauss_targets(y_q, num_bins=self.model_cfg.num_bins, sigma=0.65)
+            else:
+                q_probs = None
             pi_target = None
 
         # Adaptive World-Model frequency: once cube physics is >98% mastered, run every 4th step
@@ -518,7 +522,12 @@ class MagiTrainer:
             out = self.model(feats)
 
             loss_v = distributional_cross_entropy(out["v_logits"], v_probs)
-            loss_q = distributional_cross_entropy(out["q_logits"], q_probs)
+            if q_probs is None:
+                loss_q = torch.zeros((), device=self.device)
+            elif q_mask is not None:
+                loss_q = distributional_cross_entropy(out["q_logits"][q_mask], q_probs)
+            else:
+                loss_q = distributional_cross_entropy(out["q_logits"], q_probs)
             if pi_target is not None:
                 # Never blur d<=18 policy: use exact walk move for d<=18 and Bellman only for deep/hard states!
                 deep_or_hard = is_hard | (depths >= 19)

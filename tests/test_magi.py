@@ -210,3 +210,21 @@ def test_cayley_bridge_shortener(env):
     states_s, moves_s = shorten_trajectory_with_bridges(env, root, bloated, passes=2)
     assert bool(env.is_solved(states_s[-1]).item())
     assert len(moves_s) == 3
+
+
+def test_trap_abelian_filter_and_fp32_ema():
+    from src.training.post_train import _abelian_step, _is_abelian_valid
+    from src.training.trainer import MagiTrainer, TrainConfig
+
+    # After U(0) then D(6): U'(1) and D'(7) must be blocked; U(0), D(6), R(2) allowed
+    ax, q0, q1 = _abelian_step(-1, 0, 0, 0)
+    assert not _is_abelian_valid(ax, q0, q1, 1)  # immediate inverse U'
+    ax, q0, q1 = _abelian_step(ax, q0, q1, 6)    # U D
+    assert not _is_abelian_valid(ax, q0, q1, 1)  # U D U' blocked
+    assert not _is_abelian_valid(ax, q0, q1, 7)  # U D D' blocked
+    assert _is_abelian_valid(ax, q0, q1, 0)      # U D U allowed
+    assert _is_abelian_valid(ax, q0, q1, 2)      # R allowed
+
+    # Trainer EMA weights must stay FP32 so decay=0.999 updates never round to zero in BF16
+    tr = MagiTrainer(TrainConfig(preset="fast", total_steps=2, device="cpu"))
+    assert next(tr.ema_model.parameters()).dtype == torch.float32
