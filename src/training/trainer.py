@@ -54,9 +54,11 @@ class TrainConfig:
     warmup_steps: int = 300
     start_depth: int = 6
     max_depth: int = 26
-    bellman_start_step: int = 25_000
-    bellman_depth: int = 18
+    enable_bellman: bool = False
+    bellman_start_step: int = 1_000_000
+    bellman_depth: int = 99
     bellman_tau: float = 0.25
+    depth_ramp_steps: int = 3000
     ema_decay: float = 0.992
     wm_weight: float = 0.6
     jepa_weight: float = 0.35
@@ -67,6 +69,7 @@ class TrainConfig:
     keep_last_ckpts: int = 2
     checkpoint_dir: str = "checkpoints"
     resume_from: str | None = None
+    init_weights_from: str | None = None
     device: str = "cuda"
     compile_model: bool = False
     auto_scale_gpu: bool = True
@@ -325,6 +328,9 @@ class MagiTrainer:
 
         if config.resume_from and os.path.exists(config.resume_from):
             self.load_checkpoint(config.resume_from)
+        elif config.init_weights_from and os.path.exists(config.init_weights_from):
+            # Fine-tune / Phase-2 continuation: load trained weights with fresh LR schedule & start_depth
+            self.load_checkpoint(config.init_weights_from, weights_only_init=True)
         # Ensure best-loss snapshot is always initialized for the Manual Lab tab
         if self._best_loss_state_cpu is None:
             self._capture_best_loss_cpu()
@@ -449,7 +455,9 @@ class MagiTrainer:
         self.model.train()
         t0 = time.perf_counter()
         B = self.cfg.resolved_batch_size(self.vram_gb)
-        use_bellman = (self.cur_depth >= self.cfg.bellman_depth) or (self.step >= self.cfg.bellman_start_step)
+        use_bellman = self.cfg.enable_bellman and (
+            (self.cur_depth >= self.cfg.bellman_depth) or (self.step >= self.cfg.bellman_start_step)
+        )
 
         batch = self.env.sample_training_batch(
             batch_size=B,
@@ -614,20 +622,23 @@ class MagiTrainer:
             self._raw_model,
             depths=eval_depths,
             cubes_per_depth=48,
-            max_steps=max(40, self.cur_depth * 2 + 6),
-            collect_hard_states=True,
+            max_steps=max(55, self.cur_depth * 2 + 16),
+            collect_hard_states=self.cfg.enable_bellman,
         )
-        if res["hard_states"].shape[0] > 0:
+        if self.cfg.enable_bellman and res["hard_states"].shape[0] > 0:
             self.hard_buffer.push(res["hard_states"])
 
-        # Strictly mastery-driven curriculum (never prematurely forces deeper scrambles!)
+        # Smooth curriculum progression all the way to max_depth=26 (never permanently stuck at d=13!)
         old_depth = self.cur_depth
         top_rate = res["by_depth"][self.cur_depth]["solve_rate"]
         if self.cur_depth < self.cfg.max_depth:
-            if top_rate >= 88.0:
+            if top_rate >= 85.0:
                 self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 2)
-            elif top_rate >= 72.0:
+            elif top_rate >= 68.0 or (self.cur_depth >= 14 and top_rate >= 55.0):
                 self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 1)
+            elif self.step > 0 and self.cfg.depth_ramp_steps > 0 and (self.step % self.cfg.depth_ramp_steps == 0):
+                step_inc = 2 if self.cur_depth >= 14 else 1
+                self.cur_depth = min(self.cfg.max_depth, self.cur_depth + step_inc)
 
         # Reset best_loss benchmark when advancing to a deeper depth tier so best_loss_model
         # always reflects the sharpest weights at our highest mastered depth!
@@ -748,13 +759,17 @@ class MagiTrainer:
         except OSError:
             pass
 
-    def load_checkpoint(self, path: str):
+    def load_checkpoint(self, path: str, weights_only_init: bool = False):
         ckpt = torch.load(path, map_location=self.device, weights_only=False)
         self._raw_model.load_state_dict(ckpt["model_state"])
         if "ema_state" in ckpt:
             self.ema_model.load_state_dict(ckpt["ema_state"])
         else:
             self._sync_ema(0.0)
+        if weights_only_init:
+            # Keep fresh step=0, optimizer, and start_depth for clean Phase-2 deep continuation
+            self._capture_best_loss_cpu()
+            return
         if "optimizer_state" in ckpt:
             try:
                 self.optimizer.load_state_dict(ckpt["optimizer_state"])
@@ -793,9 +808,10 @@ class MagiTrainer:
             with self.bridge.gpu_lock:
                 metrics = self.train_step()
 
-                # On-policy deep loop-mining every `mine_every` steps once Bellman is active
+                # On-policy deep loop-mining (only when Bellman is explicitly enabled)
                 if (
-                    self.step >= self.cfg.bellman_start_step
+                    self.cfg.enable_bellman
+                    and self.step >= self.cfg.bellman_start_step
                     and self.step % self.cfg.mine_every == 0
                     and self.step % self.cfg.eval_every != 0
                 ):

@@ -67,11 +67,21 @@ def main():
         trainer = MagiTrainer(TrainConfig(preset=preset, resume_from=args.checkpoint, device=args.device))
         with trainer.bridge.lock:
             trainer.bridge.status = "finished"
+            trainer.bridge.current.update({
+                "step": trainer.step,
+                "cur_depth": trainer.cur_depth,
+                "phase": f"Loaded Checkpoint (step {trainer.step:,})",
+                "best_loss": round(trainer.best_loss, 4) if trainer.best_loss < 1e9 else None,
+                "best_loss_step": trainer.best_loss_step,
+                "total_cubes_seen": trainer.total_cubes_seen,
+                "vram_mb": round(torch.cuda.memory_allocated() / (1024 ** 2), 1) if torch.cuda.is_available() else 0.0,
+            })
+            trainer.bridge.last_checkpoint = args.checkpoint
         with trainer.bridge.gpu_lock:
             trainer.run_eval_and_showcase()
         server = DashboardServer(trainer.bridge, host="127.0.0.1", port=args.port)
         url = server.start()
-        print(f"[Magi] Inference 3D UI live at {url} (Press Ctrl+C to quit)")
+        print(f"[Magi] Inference 3D UI live at {url} (Press Ctrl+C to quit)", flush=True)
         try:
             while True:
                 time.sleep(0.5)

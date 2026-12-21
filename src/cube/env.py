@@ -319,11 +319,12 @@ class GPUCubeEnv:
         walks, moves_hist = self.generate_canonical_walks(batch_size, max_depth)
         b_idx = torch.arange(batch_size, device=self.device)
 
-        # Mix uniform anchor depths (1..max_depth) + frontier focus ([max_depth-2..max_depth])
+        # Mix uniform anchor depths (1..max_depth) + frontier focus
         depths = torch.randint(1, max_depth + 1, (batch_size,), device=self.device)
         n_front = int(batch_size * frontier_ratio)
         if n_front > 0 and max_depth >= 4:
-            lo = max(1, max_depth - 2)
+            span = 4 if max_depth >= 14 else 2
+            lo = max(1, max_depth - span)
             depths[-n_front:] = torch.randint(lo, max_depth + 1, (n_front,), device=self.device)
 
         # Default: Scrambled -> Solved (rel = s_k, optimal walk-inverse move = inv(m_{k-1}))
