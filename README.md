@@ -42,4 +42,4 @@ N Pre-RMSNorm SwiGLU Blocks (looped K times with input anchor skip)
 .\venv\Scripts\python.exe -m scripts.solve --checkpoint checkpoints\magi_full_best_loss.pt --scramble "R U F' L D' R"
 ```
 
-*Note: AI was used to build the 3D web dashboard UI only.*
+*Note: AI was used to build the 3D web dashboard UI, Brainstorming and coding assistance  only.*
