@@ -18,7 +18,7 @@ def parse_args():
     p.add_argument("--rounds", type=int, default=3, help="Self-shortening rounds")
     p.add_argument("--steps-per-round", type=int, default=4000, help="Gradient steps per round")
     p.add_argument("--unique-batch", type=int, default=512, help="Unique states per batch (x4 O_h views)")
-    p.add_argument("--lr", type=float, default=6e-5, help="Peak learning rate")
+    p.add_argument("--lr", type=float, default=4e-5, help="Peak learning rate")
     p.add_argument("--mine-every", type=int, default=20, help="Mine counterfactual rollouts every N steps")
     p.add_argument("--mine-cubes", type=int, default=192, help="Cubes mined per mining call (x16 rollouts)")
     p.add_argument("--eval-every", type=int, default=500, help="Validate on disjoint seed=1337 every N steps")

@@ -46,8 +46,8 @@ class PostTrainConfig:
     rounds: int = 3
     steps_per_round: int = 4000
     unique_states_per_batch: int = 512   # x4 random O_h views = 2048 effective batch on L4/A100
-    peak_lr: float = 6e-5
-    min_lr: float = 4e-6
+    peak_lr: float = 4e-5
+    min_lr: float = 3e-6
     warmup_steps: int = 300
     weight_decay: float = 1e-3
     grad_clip: float = 1.0
@@ -397,7 +397,7 @@ class MagiPostTrainer:
         was_training = eval_model.training
         eval_model.eval()
         by_depth = {}
-        all_rates, deep_qtms = [], []
+        all_rates, deep_qtms, q_only_rates = [], [], []
         for label, starts in self.val_suite.items():
             solved, lens, _, _ = self._batched_rollout(
                 eval_model, starts, max_steps=max_steps, noise_std=None
@@ -408,11 +408,17 @@ class MagiPostTrainer:
             all_rates.append(rate)
             if label in ("d=16", "d=20", "d=26", "d=30") and solved.any():
                 deep_qtms.append(qtm)
+            if label in ("d=12", "d=20"):
+                s_q, _, _, _ = self._batched_rollout(
+                    eval_model, starts, max_steps=max_steps, noise_std=None, policy_alpha_override=0.0
+                )
+                q_only_rates.append(float(s_q.float().mean().item()) * 100.0)
         if was_training:
             eval_model.train()
         return {
             "overall_rate": round(float(np.mean(all_rates)), 2),
             "deep_qtm": round(float(np.mean(deep_qtms)) if deep_qtms else float(max_steps), 2),
+            "q_health": round(float(np.mean(q_only_rates)), 1) if q_only_rates else 0.0,
             "by_depth": by_depth,
         }
 
@@ -423,6 +429,7 @@ class MagiPostTrainer:
         starts: torch.Tensor,
         max_steps: int,
         noise_std: torch.Tensor | None = None,
+        policy_alpha_override: float | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Vectorized GPU zero-search rollout with exact Abelian mask + visited-state taboo.
 
@@ -457,7 +464,8 @@ class MagiPostTrainer:
                 out = rollout_net(feats)
             exp_q = self.model.expected_q(out["q_logits"], feats["parity"])
             log_pi = F.log_softmax(out["policy_logits"].float(), dim=-1)
-            scores = exp_q - self.cfg.policy_alpha * log_pi
+            alpha = self.cfg.policy_alpha if policy_alpha_override is None else policy_alpha_override
+            scores = exp_q - alpha * log_pi
 
             if noise_std is not None:
                 std = noise_std[active].unsqueeze(1)
@@ -758,20 +766,36 @@ class MagiPostTrainer:
         with torch.amp.autocast("cuda", dtype=self.amp_dtype, enabled=self.use_amp):
             out = self.train_model(feats)
 
-            # 1. Parity-aligned V loss
+            # 1. Parity-aligned V loss (smooth same-parity distribution -> shock-free from v2 80K)
             y_v = d_conj.float()
-            v_probs = parity_twohot_targets(y_v, parity, num_bins=self.model.config.num_bins)
+            v_probs = parity_twohot_targets(y_v, parity, num_bins=self.model.config.num_bins, smooth_mix=0.35, sigma=0.85)
             loss_v_ce = parity_distributional_ce(out["v_logits"], v_probs, parity, self.model.parity_allowed)
             exp_v = self.model.expected_value(out["v_logits"], parity)
             loss_v = loss_v_ce + 0.25 * F.smooth_l1_loss(exp_v, y_v)
 
-            # 2. Parity-aligned Q loss on verified a_good (y_q = d - 1)
-            q_good_logits = out["q_logits"][b_idx, good_conj]  # (B, 27)
-            y_q_good = (d_conj - 1).float().clamp(min=0.0)
-            q_probs = parity_twohot_targets(y_q_good, next_parity, num_bins=self.model.config.num_bins)
-            loss_q_ce = parity_distributional_ce(q_good_logits, q_probs, next_parity, self.model.parity_allowed)
-            exp_q = self.model.expected_q(out["q_logits"], parity)  # (B, 12)
-            loss_q_l1 = F.smooth_l1_loss(exp_q[b_idx, good_conj], y_q_good)
+            # 2. FULL 12-action Parity-aligned Q loss (prevents unsupervised-action Q collapse!)
+            #    - a_good -> exact d-1 (weight 1.0)
+            #    - a_bad  -> d+1       (weight 1.0, confirmed detour/trap)
+            #    - other 10-11 moves -> d+1 gentle anchor (0.50 shallow d<=11, 0.25 deep d>=12)
+            y_q_all = (d_conj + 1).clamp(max=self.model.config.num_bins - 1).float().unsqueeze(1).expand(B, 12).clone()
+            y_q_all[b_idx, good_conj] = (d_conj - 1).clamp(min=0).float()
+
+            is_shallow = (d_conj <= 11).unsqueeze(1)
+            q_weights = torch.where(is_shallow, torch.full((B, 12), 0.50, device=self.device), torch.full((B, 12), 0.25, device=self.device))
+            q_weights[b_idx, good_conj] = 1.0
+            if has_bad.any():
+                q_weights[has_bad, bad_conj[has_bad]] = 1.0
+
+            next_par_12 = next_parity.unsqueeze(1).expand(B, 12)
+            q_probs_all = parity_twohot_targets(y_q_all, next_par_12, num_bins=self.model.config.num_bins, smooth_mix=0.35, sigma=0.85)
+            q_allowed = self.model.parity_allowed[next_parity].unsqueeze(1)  # (B, 1, 27)
+            q_log_probs = F.log_softmax(out["q_logits"].float().masked_fill(~q_allowed, -1e9), dim=-1)
+            q_ce_per = -(q_probs_all * q_log_probs).sum(dim=-1)              # (B, 12)
+            loss_q_ce = (q_ce_per * q_weights).sum() / q_weights.sum().clamp(min=1.0)
+
+            exp_q = self.model.expected_q(out["q_logits"], parity)           # (B, 12)
+            q_l1_per = F.smooth_l1_loss(exp_q, y_q_all, reduction="none")
+            loss_q_l1 = (q_l1_per * q_weights).sum() / q_weights.sum().clamp(min=1.0)
             loss_q = loss_q_ce + 0.35 * loss_q_l1
 
             # 3. Sharp Policy CE (zero label smoothing on shortened highways & traps)
@@ -885,7 +909,7 @@ class MagiPostTrainer:
         self.best_val_qtm = base_val["deep_qtm"]
         print(
             f"[Base Val seed={cfg.val_seed}] 1v_rate={base_val['overall_rate']:.1f}% | "
-            f"deep_QTM={base_val['deep_qtm']:.2f} | "
+            f"Q_only={base_val['q_health']:.1f}% | deep_QTM={base_val['deep_qtm']:.2f} | "
             + " ".join(f"{k}:{v['rate']:.0f}%" for k, v in base_val["by_depth"].items()),
             flush=True,
         )
@@ -940,7 +964,7 @@ class MagiPostTrainer:
                     mark = " *NEW BEST*" if improved else ""
                     print(
                         f"  [Val {tag} @ step {self.step}] 1v_rate={val['overall_rate']:.1f}% | "
-                        f"deep_QTM={val['deep_qtm']:.2f} | "
+                        f"Q_only={val['q_health']:.1f}% | deep_QTM={val['deep_qtm']:.2f} | "
                         + " ".join(f"{k}:{v['rate']:.0f}%" for k, v in val["by_depth"].items())
                         + mark,
                         flush=True,
