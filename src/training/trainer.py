@@ -608,13 +608,18 @@ class MagiTrainer:
             "hard_buffer_size": self.hard_buffer.size,
         }
 
-    def run_eval_and_showcase(self) -> dict:
+    def run_eval_and_showcase(self, readonly: bool = False) -> dict:
         """Evaluate zero-search solve rates across depths, advance curriculum, and record 3D solves."""
         # Pick clean spread of depths up to cur_depth
-        candidates = [2, 4, 6, 8, 10, 12, 16, 20, 24, 26]
+        candidates = [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 26]
         eval_depths = [d for d in candidates if d <= self.cur_depth]
         if self.cur_depth not in eval_depths:
             eval_depths.append(self.cur_depth)
+        if readonly:
+            # In inference UI mode, also show out-of-distribution deep generalization!
+            for extra_d in (14, 16, 20):
+                if extra_d not in eval_depths:
+                    eval_depths.append(extra_d)
         eval_depths = sorted(set(eval_depths))
 
         res = batch_rollout_eval(
@@ -622,30 +627,31 @@ class MagiTrainer:
             self._raw_model,
             depths=eval_depths,
             cubes_per_depth=48,
-            max_steps=max(55, self.cur_depth * 2 + 16),
-            collect_hard_states=self.cfg.enable_bellman,
+            max_steps=max(60, max(eval_depths) * 2 + 16),
+            collect_hard_states=(self.cfg.enable_bellman and not readonly),
         )
-        if self.cfg.enable_bellman and res["hard_states"].shape[0] > 0:
+        if not readonly and self.cfg.enable_bellman and res["hard_states"].shape[0] > 0:
             self.hard_buffer.push(res["hard_states"])
 
         # Smooth curriculum progression all the way to max_depth=26 (never permanently stuck at d=13!)
-        old_depth = self.cur_depth
-        top_rate = res["by_depth"][self.cur_depth]["solve_rate"]
-        if self.cur_depth < self.cfg.max_depth:
-            if top_rate >= 85.0:
-                self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 2)
-            elif top_rate >= 68.0 or (self.cur_depth >= 14 and top_rate >= 55.0):
-                self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 1)
-            elif self.step > 0 and self.cfg.depth_ramp_steps > 0 and (self.step % self.cfg.depth_ramp_steps == 0):
-                step_inc = 2 if self.cur_depth >= 14 else 1
-                self.cur_depth = min(self.cfg.max_depth, self.cur_depth + step_inc)
+        if not readonly:
+            old_depth = self.cur_depth
+            top_rate = res["by_depth"][self.cur_depth]["solve_rate"]
+            if self.cur_depth < self.cfg.max_depth:
+                if top_rate >= 85.0:
+                    self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 2)
+                elif top_rate >= 68.0 or (self.cur_depth >= 14 and top_rate >= 55.0):
+                    self.cur_depth = min(self.cfg.max_depth, self.cur_depth + 1)
+                elif self.step > 0 and self.cfg.depth_ramp_steps > 0 and (self.step % self.cfg.depth_ramp_steps == 0):
+                    step_inc = 2 if self.cur_depth >= 14 else 1
+                    self.cur_depth = min(self.cfg.max_depth, self.cur_depth + step_inc)
 
-        # Reset best_loss benchmark when advancing to a deeper depth tier so best_loss_model
-        # always reflects the sharpest weights at our highest mastered depth!
-        if self.cur_depth > old_depth:
-            self.best_loss = float("inf")
-            self.best_loss_step = self.step
-            self._capture_best_loss_cpu()
+            # Reset best_loss benchmark when advancing to a deeper depth tier so best_loss_model
+            # always reflects the sharpest weights at our highest mastered depth!
+            if self.cur_depth > old_depth:
+                self.best_loss = float("inf")
+                self.best_loss_step = self.step
+                self._capture_best_loss_cpu()
 
         # Generate 6 visual 3D cube solve showcases for the live dashboard!
         showcase_depths = self._pick_showcase_depths()
@@ -684,10 +690,11 @@ class MagiTrainer:
         }
 
         # Composite score for best checkpoint tracking (rewards both depth and solve rate)
-        score = res["overall_solve_rate"] + self.cur_depth * 2.0
-        if score > self.best_score:
-            self.best_score = score
-            self.save_checkpoint(os.path.join(self.cfg.checkpoint_dir, f"magi_{self.cfg.preset}_best.pt"))
+        if not readonly:
+            score = res["overall_solve_rate"] + self.cur_depth * 2.0
+            if score > self.best_score:
+                self.best_score = score
+                self.save_checkpoint(os.path.join(self.cfg.checkpoint_dir, f"magi_{self.cfg.preset}_best.pt"))
 
         with self.bridge.lock:
             self.bridge.eval_history.append(eval_point)

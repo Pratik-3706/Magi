@@ -70,7 +70,7 @@ def main():
             trainer.bridge.current.update({
                 "step": trainer.step,
                 "cur_depth": trainer.cur_depth,
-                "phase": f"Loaded Checkpoint (step {trainer.step:,})",
+                "phase": f"Loaded: {os.path.basename(args.checkpoint)} (step {trainer.step:,})",
                 "best_loss": round(trainer.best_loss, 4) if trainer.best_loss < 1e9 else None,
                 "best_loss_step": trainer.best_loss_step,
                 "total_cubes_seen": trainer.total_cubes_seen,
@@ -78,7 +78,9 @@ def main():
             })
             trainer.bridge.last_checkpoint = args.checkpoint
         with trainer.bridge.gpu_lock:
-            trainer.run_eval_and_showcase()
+            trainer.run_eval_and_showcase(readonly=True)
+        if trainer.env.device.type == "cuda":
+            trainer.solver.enable_fast()
         server = DashboardServer(trainer.bridge, host="127.0.0.1", port=args.port)
         url = server.start()
         print(f"[Magi] Inference 3D UI live at {url} (Press Ctrl+C to quit)", flush=True)
@@ -90,7 +92,7 @@ def main():
         return
 
     env, model, ckpt = load_model(args.checkpoint, device=args.device)
-    solver = MagiSolver(env, model)
+    solver = MagiSolver(env, model, fast=(env.device.type == "cuda"))
     print(f"[Magi] Loaded {args.checkpoint} ({model.count_parameters():,} params, step={ckpt.get('step', '?')})")
 
     if args.colors:

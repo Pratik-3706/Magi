@@ -138,6 +138,33 @@ def _build_cubie_tables():
             code = (a // 9) * 6 + (b // 9)
             edge_color_lut[code] = a
 
+    # Exact algebraic folding table: each of 480 (slot, cubie_state) tokens uniquely
+    # determines the 3 corner (or 2 edge) non-center (color_pos * 6 + color) tokens!
+    slot_to_color_pos = {int(s): pos for pos, s in enumerate(NON_CENTER_SLOTS)}
+    cubie_to_color_tokens = np.full((20 * 24, 3), -1, dtype=np.int64)
+    for k, (s0, s1, s2) in enumerate(corner_triples):
+        p0, p1, p2 = slot_to_color_pos[s0], slot_to_color_pos[s1], slot_to_color_pos[s2]
+        for cid, (t0, t1, t2) in enumerate(corner_triples):
+            t_cyc = (t0, t1, t2)
+            for ori in range(3):
+                c0 = t_cyc[ori] // 9
+                c1 = t_cyc[(ori + 1) % 3] // 9
+                c2 = t_cyc[(ori + 2) % 3] // 9
+                idx = k * 24 + (cid * 3 + ori)
+                cubie_to_color_tokens[idx, 0] = p0 * 6 + c0
+                cubie_to_color_tokens[idx, 1] = p1 * 6 + c1
+                cubie_to_color_tokens[idx, 2] = p2 * 6 + c2
+    for e, (s0, s1) in enumerate(edge_pairs):
+        p0, p1 = slot_to_color_pos[s0], slot_to_color_pos[s1]
+        for eid, (t0, t1) in enumerate(edge_pairs):
+            t_pair = (t0, t1)
+            for ori in range(2):
+                c0 = t_pair[ori] // 9
+                c1 = t_pair[1 - ori] // 9
+                idx = (8 + e) * 24 + (eid * 2 + ori)
+                cubie_to_color_tokens[idx, 0] = p0 * 6 + c0
+                cubie_to_color_tokens[idx, 1] = p1 * 6 + c1
+
     return (
         corner_ref_slots,
         edge_ref_slots,
@@ -150,6 +177,7 @@ def _build_cubie_tables():
         np.array(edge_slot_self, dtype=np.int64),
         np.array(edge_slot_other, dtype=np.int64),
         edge_color_lut,
+        cubie_to_color_tokens,
     )
 
 
@@ -165,6 +193,7 @@ def _build_cubie_tables():
     EDGE_SLOT_SELF,
     EDGE_SLOT_OTHER,
     EDGE_COLOR_LUT,
+    CUBIE_TO_COLOR_TOKENS,
 ) = _build_cubie_tables()
 
 
@@ -180,6 +209,7 @@ def _build_octahedral_symmetries():
     sym_perms = []
     sym_invs = []
     sym_moves = []
+    sym_dets = []
 
     moves_by_tuple = {tuple(MOVES[m].tolist()): m for m in range(12)}
 
@@ -208,16 +238,74 @@ def _build_octahedral_symmetries():
             sym_perms.append(perm)
             sym_invs.append(inv)
             sym_moves.append(m_map)
+            sym_dets.append(int(round(np.linalg.det(mat))))
 
     sym_perms = np.stack(sym_perms).astype(np.int64)   # (48, 54)
     sym_invs = np.stack(sym_invs).astype(np.int64)     # (48, 54)
     sym_moves = np.stack(sym_moves).astype(np.int64)   # (48, 12)
     sym_moves_inv = np.argsort(sym_moves, axis=1).astype(np.int64)  # (48, 12)
+    sym_dets = np.array(sym_dets, dtype=np.int64)      # (48,) in {-1, +1}
     assert sym_perms.shape == (48, 54)
-    return sym_perms, sym_invs, sym_moves, sym_moves_inv
+
+    # Identify true identity symmetry (+I, perm == 0..53; note sym 0 is -I inversion!)
+    id54 = np.arange(54, dtype=np.int64)
+    id_matches = [g for g in range(48) if np.array_equal(sym_perms[g], id54)]
+    assert len(id_matches) == 1
+    sym_identity_id = id_matches[0]
+
+    # Build balanced O_h subsets (starting with true identity, covering all 6 top faces + both chiralities)
+    # top_face[g] = which original face lands on U (center index 4)
+    top_faces = (sym_invs[:, 4] // 9).tolist()
+    by_top_det: dict[tuple[int, int], list[int]] = {}
+    for g in range(48):
+        by_top_det.setdefault((top_faces[g], int(sym_dets[g])), []).append(g)
+
+    # 8 balanced views: true identity first, all 6 distinct top faces covered, 4 det=+1 and 4 det=-1
+    bal8 = [sym_identity_id]  # (top=0, det=+1)
+    # Pick remaining 5 top faces alternating det=-1 and det=+1 so totals reach 3 rot + 3 refl
+    for tf, d_sign in ((1, -1), (2, 1), (3, -1), (4, 1), (5, -1)):
+        bal8.append(by_top_det[(tf, d_sign)][0])
+    # Add 2 more distinct orientations (one det=+1 on top=3/D, one det=-1 on top=0/U) -> 4 rot + 4 refl
+    bal8.append(by_top_det[(3, 1)][0])
+    bal8.append(by_top_det[(0, -1)][0])
+    assert len(set(bal8)) == 8
+
+    # 16 balanced views: extends bal8 to 8 det=+1 and 8 det=-1 covering all 6 top faces cleanly
+    bal16 = list(bal8)
+    for tf in range(6):
+        for d_sign in (1, -1):
+            for cand in by_top_det[(tf, d_sign)]:
+                if cand not in bal16:
+                    bal16.append(cand)
+                    break
+            if len(bal16) == 16:
+                break
+        if len(bal16) == 16:
+            break
+    assert len(set(bal16)) == 16
+
+    return (
+        sym_perms,
+        sym_invs,
+        sym_moves,
+        sym_moves_inv,
+        sym_dets,
+        sym_identity_id,
+        np.array(bal8, dtype=np.int64),
+        np.array(bal16, dtype=np.int64),
+    )
 
 
-SYM_PERM, SYM_INV, SYM_MOVE, SYM_MOVE_INV = _build_octahedral_symmetries()
+(
+    SYM_PERM,
+    SYM_INV,
+    SYM_MOVE,
+    SYM_MOVE_INV,
+    SYM_DET,
+    SYM_IDENTITY_ID,
+    BALANCED_SYM8,
+    BALANCED_SYM16,
+) = _build_octahedral_symmetries()
 
 
 def _build_canonical_qtm_fsa():

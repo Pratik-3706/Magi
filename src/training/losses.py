@@ -31,6 +31,60 @@ def distributional_cross_entropy(logits: torch.Tensor, target_probs: torch.Tenso
     return -(target_probs * log_probs).sum(dim=-1).mean()
 
 
+def parity_twohot_targets(
+    values: torch.Tensor,
+    parity: torch.Tensor,
+    num_bins: int = 27,
+    smooth_mix: float = 0.10,
+    sigma: float = 1.0,
+) -> torch.Tensor:
+    """Parity-aligned Two-Hot + gentle same-parity HL-Gauss smoothing.
+
+    Eliminates fractional-distance quantization distortion while ensuring zero mass
+    ever lands on impossible opposite-parity bins (matching inference parity masking).
+    """
+    p = parity.long()
+    p_f = p.float()
+    max_same = float((num_bins - 1) - ((num_bins - 1) % 2))  # 26 for even
+    max_valid = torch.where(p == 0, torch.full_like(p_f, max_same), torch.full_like(p_f, float(num_bins - 2)))
+    v = values.float().clamp(min=0.0)
+    v = torch.maximum(v, p_f)
+    v = torch.minimum(v, max_valid)
+
+    # Exact two-hot weights on bracketing same-parity bins (spaced by 2)
+    lo = torch.floor((v - p_f) * 0.5) * 2.0 + p_f
+    lo = torch.minimum(lo, max_valid)
+    hi = torch.minimum(lo + 2.0, max_valid)
+    w_hi = torch.where(hi > lo, (v - lo) * 0.5, torch.zeros_like(v)).clamp(0.0, 1.0)
+    w_lo = 1.0 - w_hi
+
+    probs = torch.zeros(v.shape + (num_bins,), device=v.device, dtype=torch.float32)
+    probs.scatter_add_(-1, lo.long().unsqueeze(-1), w_lo.unsqueeze(-1))
+    probs.scatter_add_(-1, hi.long().unsqueeze(-1), w_hi.unsqueeze(-1))
+
+    if smooth_mix > 0.0:
+        hl = hl_gauss_targets(v, num_bins=num_bins, sigma=sigma)
+        bins_mod = torch.arange(num_bins, device=v.device) % 2
+        allowed = bins_mod.view((1,) * v.ndim + (num_bins,)) == p.unsqueeze(-1)
+        hl = hl.masked_fill(~allowed, 0.0)
+        hl = hl / hl.sum(dim=-1, keepdim=True).clamp(min=1e-7)
+        probs = (1.0 - smooth_mix) * probs + smooth_mix * hl
+    return probs
+
+
+def parity_distributional_ce(
+    logits: torch.Tensor,
+    target_probs: torch.Tensor,
+    parity: torch.Tensor,
+    parity_allowed: torch.Tensor,
+) -> torch.Tensor:
+    """Parity-masked distributional cross-entropy matching exact inference support."""
+    allowed = parity_allowed[parity.long()]
+    masked_logits = logits.float().masked_fill(~allowed, -1e9)
+    log_probs = F.log_softmax(masked_logits, dim=-1)
+    return -(target_probs * log_probs).sum(dim=-1).mean()
+
+
 def compute_world_model_loss(
     h_next_pred: torch.Tensor,
     cubie_logits: torch.Tensor,

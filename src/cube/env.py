@@ -31,6 +31,9 @@ from src.cube.symmetries import (
     SYM_INV,
     SYM_MOVE,
     SYM_MOVE_INV,
+    SYM_IDENTITY_ID,
+    BALANCED_SYM8,
+    BALANCED_SYM16,
     FSA_VALID_MASK,
     FSA_NEXT_STATE,
     FSA_VALID_MOVES,
@@ -110,11 +113,14 @@ class GPUCubeEnv:
         self._parity_i = pi
         self._parity_j = pj
 
-        # 48 octahedral symmetries
+        # 48 octahedral symmetries + balanced subsets (always starting with true identity)
         self.sym_perm = torch.from_numpy(SYM_PERM).to(device=self.device, dtype=torch.uint8)      # (48, 54)
         self.sym_inv = torch.from_numpy(SYM_INV).to(device=self.device, dtype=torch.long)         # (48, 54)
         self.sym_move = torch.from_numpy(SYM_MOVE).to(device=self.device, dtype=torch.long)       # (48, 12)
         self.sym_move_inv = torch.from_numpy(SYM_MOVE_INV).to(device=self.device, dtype=torch.long)
+        self.sym_identity_id = int(SYM_IDENTITY_ID)
+        self.balanced_sym8 = torch.from_numpy(BALANCED_SYM8).to(device=self.device, dtype=torch.long)
+        self.balanced_sym16 = torch.from_numpy(BALANCED_SYM16).to(device=self.device, dtype=torch.long)
 
         # 25-state canonical QTM FSA tables
         self.fsa_valid_mask = torch.from_numpy(FSA_VALID_MASK).to(device=self.device)             # (25, 12) bool
@@ -248,30 +254,42 @@ class GPUCubeEnv:
         sym_ids = torch.randint(0, 48, (perms.shape[0],), device=self.device)
         return self.conjugate(perms, sym_ids), sym_ids
 
+    def get_sym_subset(self, num_syms: int) -> torch.Tensor:
+        """Return balanced O_h symmetry indices of size `num_syms` (always includes true identity)."""
+        if num_syms <= 1:
+            return torch.tensor([self.sym_identity_id], device=self.device, dtype=torch.long)
+        if num_syms == 8:
+            return self.balanced_sym8
+        if num_syms == 16:
+            return self.balanced_sym16
+        if num_syms >= 48:
+            return torch.arange(48, device=self.device, dtype=torch.long)
+        if num_syms < 8:
+            return self.balanced_sym8[:num_syms]
+        if num_syms < 16:
+            return self.balanced_sym16[:num_syms]
+        # Build subset starting with balanced_sym16 + evenly spaced remaining IDs
+        used = set(self.balanced_sym16.tolist())
+        rest = [g for g in range(48) if g not in used]
+        need = num_syms - 16
+        step = max(1, len(rest) // need)
+        picked = self.balanced_sym16.tolist() + rest[::step][:need]
+        return torch.tensor(picked[:num_syms], device=self.device, dtype=torch.long)
+
     def conjugate_all(self, single_perm: torch.Tensor, num_syms: int = 48) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return M <= 48 distinct O_h symmetric views of ONE cube state for equivariant inference."""
+        """Return M <= 48 distinct balanced O_h symmetric views of ONE cube state for equivariant inference."""
         if single_perm.ndim == 2:
             single_perm = single_perm[0]
-        if num_syms == 48:
-            sym_ids = torch.arange(48, device=self.device)
-        else:
-            # Evenly strided subset (always includes identity symmetry 0)
-            step = max(1, 48 // num_syms)
-            sym_ids = torch.arange(0, 48, step, device=self.device)[:num_syms]
+        sym_ids = self.get_sym_subset(num_syms)
         batch = single_perm.unsqueeze(0).expand(sym_ids.shape[0], 54)
         return self.conjugate(batch, sym_ids), sym_ids
 
     def hash_states(self, perms: torch.Tensor) -> torch.Tensor:
-        """Fast 64-bit Zobrist hash (B,) int64 for visited-state cycle taboo."""
+        """Single-kernel 64-bit Zobrist additive hash (B,) int64 for visited-state taboo."""
         if perms.ndim == 1:
             perms = perms.unsqueeze(0)
-        # Gather zobrist[slot, perm[slot]] and XOR-reduce via sum (fast, near-zero collisions)
         vals = self.zobrist[self.arange54.unsqueeze(0), perms.long()]  # (B, 54)
-        # Bitwise XOR across the 54 slots
-        h = vals[:, 0].clone()
-        for k in range(1, 54):
-            h = h ^ vals[:, k]
-        return h
+        return vals.sum(dim=-1)
 
     # --- Canonical QTM Walk Sampling ----------------------------------------
 

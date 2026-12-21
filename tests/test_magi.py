@@ -6,10 +6,23 @@ import torch
 
 from src.cube.moves import MOVES, MOVE_NAMES, INVERSE_MOVE
 from src.cube.env import GPUCubeEnv, solved_state, apply_moves, is_solved, scramble
-from src.cube.symmetries import FSA_VALID_MASK, FSA_NEXT_STATE
+from src.cube.symmetries import FSA_VALID_MASK, FSA_NEXT_STATE, SYM_IDENTITY_ID, BALANCED_SYM8, SYM_DET, SYM_PERM
 from src.models.magi_net import MagiNet, PRESETS
-from src.training.losses import hl_gauss_targets, distributional_cross_entropy, compute_world_model_loss
-from src.training.solver import MagiSolver, batch_rollout_eval
+from src.training.losses import (
+    hl_gauss_targets,
+    distributional_cross_entropy,
+    compute_world_model_loss,
+    parity_twohot_targets,
+    parity_distributional_ce,
+)
+from src.training.solver import (
+    MagiSolver,
+    FastMagiEngine,
+    batch_rollout_eval,
+    _abelian_valid_mask_single,
+    _abelian_update_single,
+)
+from src.training.post_train import shorten_trajectory_with_bridges
 
 
 @pytest.fixture(scope="module")
@@ -146,3 +159,54 @@ def test_zero_search_solver_and_batch_eval(env):
 
     ev = batch_rollout_eval(env, model, depths=[1, 2], cubes_per_depth=8, max_steps=6)
     assert 1 in ev["by_depth"] and 2 in ev["by_depth"]
+
+
+def test_balanced_symmetries_and_abelian_mask(env):
+    assert np.array_equal(SYM_PERM[SYM_IDENTITY_ID], np.arange(54))
+    assert BALANCED_SYM8[0] == SYM_IDENTITY_ID
+    assert (SYM_DET[BALANCED_SYM8] == 1).sum() == 4
+    assert (SYM_DET[BALANCED_SYM8] == -1).sum() == 4
+
+    # Abelian mask: after U (0) then D (6), U' (1) and D' (7) MUST be banned while U (0) and D (6) stay allowed
+    ax, q0, q1 = _abelian_update_single(-1, 0, 0, 0)   # U
+    ax, q0, q1 = _abelian_update_single(ax, q0, q1, 6)  # D (commutes with U -> allowed!)
+    mask = _abelian_valid_mask_single(ax, q0, q1, env.device)
+    assert not bool(mask[1]) and not bool(mask[7])  # U' and D' banned (would cancel U or D!)
+    assert bool(mask[0]) and bool(mask[6])          # U and D allowed (U2 D, U D2)
+    assert bool(mask[2])                            # R allowed (switches axis)
+
+
+def test_fast_engine_bit_exact_and_parity_twohot(env):
+    model = MagiNet(PRESETS["fast"]).to(env.device).eval()
+    eng = FastMagiEngine(env, model, dtype=torch.float32)
+    walks, _ = env.generate_canonical_walks(16, 12)
+    s = walks[:, 12]
+    with torch.no_grad():
+        ref = model(env.extract_features(s))
+        v_f, q_f, p_f, _ = eng.forward_folded(s)
+    assert torch.allclose(ref["v_logits"], v_f, atol=1e-4)
+    assert torch.allclose(ref["q_logits"], q_f, atol=1e-4)
+    assert torch.allclose(ref["policy_logits"], p_f, atol=1e-4)
+
+    # Parity two-hot targets must put 0.0 mass on wrong-parity bins and preserve exact mean
+    vals = torch.tensor([0.0, 3.0, 14.0, 25.0], device=env.device)
+    par = torch.tensor([0, 1, 0, 1], device=env.device)
+    tp = parity_twohot_targets(vals, par, num_bins=27, smooth_mix=0.0)
+    bins = torch.arange(27, device=env.device, dtype=torch.float32)
+    assert torch.allclose((tp * bins).sum(dim=-1), vals, atol=1e-5)
+    assert (tp[~model.parity_allowed[par]] == 0.0).all()
+    loss_p = parity_distributional_ce(ref["v_logits"][:4], tp, par, model.parity_allowed)
+    assert torch.isfinite(loss_p)
+
+
+def test_cayley_bridge_shortener(env):
+    # Scramble with R U F, then insert a 4-move detour R R' + U D U' D' before solving
+    # Moves: R(2), U(0), F(4) -> inverse solution is F'(5), U'(1), R'(3)
+    # Build a noisy 9-move solution: F'(5), R(2), U(0), U'(1), R'(3), U'(1), R'(3) -> should collapse to 3 moves!
+    root = env.solved_perm.clone()
+    for m in (2, 0, 4):
+        root = root[env.moves[m]]
+    bloated = [5, 2, 0, 1, 3, 1, 3]
+    states_s, moves_s = shorten_trajectory_with_bridges(env, root, bloated, passes=2)
+    assert bool(env.is_solved(states_s[-1]).item())
+    assert len(moves_s) == 3
