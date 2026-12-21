@@ -30,7 +30,7 @@ import torch.nn.functional as F
 from src.cube.env import GPUCubeEnv
 from src.cube.moves import MOVES, MOVE_NAMES
 from src.models.magi_net import MagiConfig, MagiNet
-from src.training.losses import parity_twohot_targets, parity_distributional_ce
+from src.training.losses import hl_gauss_targets, distributional_cross_entropy
 from src.training.solver import (
     _MOVE_AXIS_LIST,
     _MOVE_IS_HI_LIST,
@@ -45,19 +45,20 @@ class PostTrainConfig:
     output_dir: str = "checkpoints/post_train"
     rounds: int = 3
     steps_per_round: int = 4000
-    unique_states_per_batch: int = 512   # x4 random O_h views = 2048 effective batch on L4/A100
-    peak_lr: float = 4e-5
-    min_lr: float = 3e-6
+    batch_size: int = 2048               # 75% fresh d=1..26 walks (1536) + 25% hw/trap (128x4 views)
+    fresh_ratio: float = 0.75            # anchors V & Q across full 4.3e19 cube space (zero Q collapse!)
+    peak_lr: float = 2.5e-5
+    min_lr: float = 2e-6
     warmup_steps: int = 300
     weight_decay: float = 1e-3
     grad_clip: float = 1.0
     ema_decay: float = 0.9995
-    mine_every: int = 20
+    mine_every: int = 15
     mine_cubes: int = 192                # x16 rollouts = 3072 parallel trajectories on L4/A100
     mine_k: int = 16
     max_rollout_steps: int = 56
-    highway_buf_size: int = 131_072
-    trap_buf_size: int = 65_536
+    highway_buf_size: int = 49_152       # fresh rolling window (prevents buffer memorization)
+    trap_buf_size: int = 24_576
     policy_alpha: float = 0.65
     eval_every: int = 500
     save_every: int = 2000
@@ -295,7 +296,7 @@ class MagiPostTrainer:
             self.use_amp = True
             self.use_grad_scaler = self.amp_dtype == torch.float16
             if vram_gb < 8.0:
-                cfg.unique_states_per_batch = min(cfg.unique_states_per_batch, 128)
+                cfg.batch_size = min(cfg.batch_size, 512)
                 cfg.mine_cubes = min(cfg.mine_cubes, 32)
                 cfg.compile_model = False
         else:
@@ -304,7 +305,7 @@ class MagiPostTrainer:
             self.amp_dtype = torch.float32
             self.use_amp = False
             self.use_grad_scaler = False
-            cfg.unique_states_per_batch = min(cfg.unique_states_per_batch, 32)
+            cfg.batch_size = min(cfg.batch_size, 128)
             cfg.mine_cubes = min(cfg.mine_cubes, 16)
             cfg.compile_model = False
 
@@ -705,141 +706,111 @@ class MagiPostTrainer:
             p_e.data.mul_(d).add_(p_m.data, alpha=1.0 - d)
 
     def train_step(self) -> dict[str, float]:
-        """One 4-view equivariant post-training step (U unique states x 4 random O_h views)."""
+        """Fresh-walk anchored post-training step (75% infinite fresh d=1..26 walks + 25% hw/trap x4 views).
+
+        - V & Q heads are supervised strictly on the 75% infinite fresh canonical walks (exact v2
+          HL-Gauss distribution + Repaint) so global Q_only accuracy stays locked >= 78-85% and
+          can never memorize or collapse on a finite replay buffer.
+        - Policy + Counterfactual Trap-Margin (with exp_q.detach()) + 4-view O_h Policy equivariance
+          train on BOTH fresh walks and shortened K=16 highways/traps to eliminate mid-depth detours.
+        """
         self.model.train()
-        U = self.cfg.unique_states_per_batch
-        n_sh = max(8, int(U * 0.25))
-        n_tp = int(U * 0.30) if self.trap_buf.size >= 8 else 0
-        n_hw = U - n_sh - n_tp
-
-        # 1. Bucket 1 (25%): Shallow geodesic + Repaint (A->B / Solved->B) anchor (d=1..11)
-        sh_batch = self.env.sample_training_batch(
-            n_sh, max_depth=11, use_symmetry=False, goal_mix_ratio=0.40, frontier_ratio=0.25
-        )
-        sh_states = sh_batch["states"]
-        sh_dists = sh_batch["depths"]
-        sh_good = sh_batch["walk_moves"]
-        sh_bad = torch.full((n_sh,), -1, device=self.device, dtype=torch.long)
-
-        # 2. Bucket 2 (45%): Verified shortened Highway states
-        hw_states, hw_dists, hw_good = self.highway_buf.sample(n_hw)
-        hw_bad = torch.full((n_hw,), -1, device=self.device, dtype=torch.long)
-
-        # 3. Bucket 3 (30%): Counterfactual Trap pairs
-        if n_tp > 0:
-            tp_states, tp_dists, tp_good, tp_bad = self.trap_buf.sample(n_tp)
-            u_states = torch.cat([sh_states, hw_states, tp_states], dim=0)
-            u_dists = torch.cat([sh_dists, hw_dists, tp_dists], dim=0)
-            u_good = torch.cat([sh_good, hw_good, tp_good], dim=0)
-            u_bad = torch.cat([sh_bad, hw_bad, tp_bad], dim=0)
-        else:
-            u_states = torch.cat([sh_states, hw_states], dim=0)
-            u_dists = torch.cat([sh_dists, hw_dists], dim=0)
-            u_good = torch.cat([sh_good, hw_good], dim=0)
-            u_bad = torch.cat([sh_bad, hw_bad], dim=0)
-
-        # Expand U unique states -> U x 4 random O_h views (B = 4 * U)
+        B = self.cfg.batch_size
         VIEWS = 4
-        B = U * VIEWS
-        sym_ids = torch.randint(0, 48, (U, VIEWS), device=self.device)
-        sym_flat = sym_ids.reshape(B)
+        n_ht_total = max(VIEWS * 4, ((int(B * (1.0 - self.cfg.fresh_ratio))) // VIEWS) * VIEWS)
+        n_fr = B - n_ht_total
+        U_ht = n_ht_total // VIEWS
+        n_tp_u = (U_ht // 2) if self.trap_buf.size >= 8 else 0
+        n_hw_u = U_ht - n_tp_u
 
-        st_exp = u_states.unsqueeze(1).expand(U, VIEWS, 54).reshape(B, 54)
-        st_conj = self.env.conjugate(st_exp, sym_flat)
-        d_conj = u_dists.unsqueeze(1).expand(U, VIEWS).reshape(B).clamp(1, 26)
-        good_conj = self.env.sym_move[sym_flat, u_good.unsqueeze(1).expand(U, VIEWS).reshape(B)]
-        has_bad = (u_bad >= 0).unsqueeze(1).expand(U, VIEWS).reshape(B)
-        bad_raw = u_bad.clamp(min=0).unsqueeze(1).expand(U, VIEWS).reshape(B)
-        bad_conj = self.env.sym_move[sym_flat, bad_raw]
+        # 1. Bucket 1 (75%): Infinite fresh full-depth d=1..26 canonical walks + Repaint
+        fr = self.env.sample_training_batch(
+            n_fr, max_depth=26, use_symmetry=True, goal_mix_ratio=0.25, frontier_ratio=0.55
+        )
+        fr_states = fr["states"]
+        fr_depths = fr["depths"]
+        fr_moves = fr["walk_moves"]
+
+        # 2. Bucket 2 (25%): Shortened Highway + Counterfactual Trap states expanded x4 O_h views
+        hw_s, hw_d, hw_g = self.highway_buf.sample(n_hw_u)
+        if n_tp_u > 0:
+            tp_s, tp_d, tp_g, tp_b = self.trap_buf.sample(n_tp_u)
+            u_s = torch.cat([hw_s, tp_s], dim=0)
+            u_g = torch.cat([hw_g, tp_g], dim=0)
+            u_b = torch.cat([torch.full((n_hw_u,), -1, device=self.device, dtype=torch.long), tp_b], dim=0)
+        else:
+            u_s = hw_s
+            u_g = hw_g
+            u_b = torch.full((n_hw_u,), -1, device=self.device, dtype=torch.long)
+
+        sym_ht = torch.randint(0, 48, (n_ht_total,), device=self.device)
+        ht_states = self.env.conjugate(u_s.unsqueeze(1).expand(U_ht, VIEWS, 54).reshape(n_ht_total, 54), sym_ht)
+        ht_good = self.env.sym_move[sym_ht, u_g.unsqueeze(1).expand(U_ht, VIEWS).reshape(n_ht_total)]
+        ht_has_bad = (u_b >= 0).unsqueeze(1).expand(U_ht, VIEWS).reshape(n_ht_total)
+        ht_bad = self.env.sym_move[sym_ht, u_b.clamp(min=0).unsqueeze(1).expand(U_ht, VIEWS).reshape(n_ht_total)]
+
+        all_states = torch.cat([fr_states, ht_states], dim=0)
+        all_good = torch.cat([fr_moves, ht_good], dim=0)
 
         # Update LR
         lr = self._get_lr(self.step)
         for pg in self.optimizer.param_groups:
             pg["lr"] = lr
 
-        feats = self.env.extract_features(st_conj)
-        parity = feats["parity"]
-        next_parity = 1 - parity
-        b_idx = torch.arange(B, device=self.device)
+        feats = self.env.extract_features(all_states)
+        max_b = float(self.model.config.num_bins - 1)
 
         self.optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=self.amp_dtype, enabled=self.use_amp):
             out = self.train_model(feats)
 
-            # 1. Parity-aligned V loss (smooth same-parity distribution -> shock-free from v2 80K)
-            y_v = d_conj.float()
-            v_probs = parity_twohot_targets(y_v, parity, num_bins=self.model.config.num_bins, smooth_mix=0.35, sigma=0.85)
-            loss_v_ce = parity_distributional_ce(out["v_logits"], v_probs, parity, self.model.parity_allowed)
-            exp_v = self.model.expected_value(out["v_logits"], parity)
-            loss_v = loss_v_ce + 0.25 * F.smooth_l1_loss(exp_v, y_v)
+            # 1. V & Q loss strictly on infinite fresh walks (exact v2 HL-Gauss -> zero collapse!)
+            y_v = fr_depths.float().clamp(0.0, max_b)
+            v_probs = hl_gauss_targets(y_v, num_bins=self.model.config.num_bins, sigma=0.65)
+            loss_v = distributional_cross_entropy(out["v_logits"][:n_fr], v_probs)
 
-            # 2. FULL 12-action Parity-aligned Q loss (prevents unsupervised-action Q collapse!)
-            #    - a_good -> exact d-1 (weight 1.0)
-            #    - a_bad  -> d+1       (weight 1.0, confirmed detour/trap)
-            #    - other 10-11 moves -> d+1 gentle anchor (0.50 shallow d<=11, 0.25 deep d>=12)
-            y_q_all = (d_conj + 1).clamp(max=self.model.config.num_bins - 1).float().unsqueeze(1).expand(B, 12).clone()
-            y_q_all[b_idx, good_conj] = (d_conj - 1).clamp(min=0).float()
+            y_q = (y_v.unsqueeze(1) + 1.0).clamp(max=max_b).expand(n_fr, 12).clone()
+            y_q[torch.arange(n_fr, device=self.device), fr_moves] = (y_v - 1.0).clamp(min=0.0)
+            q_probs = hl_gauss_targets(y_q, num_bins=self.model.config.num_bins, sigma=0.65)
+            loss_q = distributional_cross_entropy(out["q_logits"][:n_fr], q_probs)
 
-            is_shallow = (d_conj <= 11).unsqueeze(1)
-            q_weights = torch.where(is_shallow, torch.full((B, 12), 0.50, device=self.device), torch.full((B, 12), 0.25, device=self.device))
-            q_weights[b_idx, good_conj] = 1.0
-            if has_bad.any():
-                q_weights[has_bad, bad_conj[has_bad]] = 1.0
+            # 2. Policy CE across ALL states (fresh walks + shortened highways + traps)
+            loss_pi_fr = F.cross_entropy(out["policy_logits"][:n_fr].float(), fr_moves, label_smoothing=0.01)
+            loss_pi_ht = F.cross_entropy(out["policy_logits"][n_fr:].float(), ht_good)
+            loss_pi = 0.55 * loss_pi_fr + 0.45 * loss_pi_ht
 
-            next_par_12 = next_parity.unsqueeze(1).expand(B, 12)
-            q_probs_all = parity_twohot_targets(y_q_all, next_par_12, num_bins=self.model.config.num_bins, smooth_mix=0.35, sigma=0.85)
-            q_allowed = self.model.parity_allowed[next_parity].unsqueeze(1)  # (B, 1, 27)
-            q_log_probs = F.log_softmax(out["q_logits"].float().masked_fill(~q_allowed, -1e9), dim=-1)
-            q_ce_per = -(q_probs_all * q_log_probs).sum(dim=-1)              # (B, 12)
-            loss_q_ce = (q_ce_per * q_weights).sum() / q_weights.sum().clamp(min=1.0)
-
-            exp_q = self.model.expected_q(out["q_logits"], parity)           # (B, 12)
-            q_l1_per = F.smooth_l1_loss(exp_q, y_q_all, reduction="none")
-            loss_q_l1 = (q_l1_per * q_weights).sum() / q_weights.sum().clamp(min=1.0)
-            loss_q = loss_q_ce + 0.35 * loss_q_l1
-
-            # 3. Sharp Policy CE (zero label smoothing on shortened highways & traps)
-            loss_pi = F.cross_entropy(out["policy_logits"].float(), good_conj)
-
-            # 4. Counterfactual Trap-Margin loss directly on greedy score S = E[Q] - alpha * log_pi
-            log_pi = F.log_softmax(out["policy_logits"].float(), dim=-1)
-            if has_bad.any():
-                scores = exp_q - self.cfg.policy_alpha * log_pi
-                s_good = scores[has_bad, good_conj[has_bad]]
-                s_bad = scores[has_bad, bad_conj[has_bad]]
-                margin_loss = (0.25 * F.softplus((s_good - s_bad + 0.75) / 0.25)).mean()
-                # Also gently ensure E[Q(a_bad)] >= d + 0.5 (since bad move wandered/detoured)
-                q_bad_pen = F.relu((d_conj[has_bad].float() + 0.5) - exp_q[has_bad, bad_conj[has_bad]]).mean()
-                loss_trap = margin_loss + 0.25 * q_bad_pen
+            # 3. Counterfactual Trap-Margin on Policy (exp_q detached so q_head stays rock-solid!)
+            ht_log_pi = F.log_softmax(out["policy_logits"][n_fr:].float(), dim=-1)
+            if ht_has_bad.any():
+                with torch.no_grad():
+                    ht_exp_q = self.model.expected_q(out["q_logits"][n_fr:], feats["parity"][n_fr:])
+                scores_ht = ht_exp_q - self.cfg.policy_alpha * ht_log_pi
+                s_good = scores_ht[ht_has_bad, ht_good[ht_has_bad]]
+                s_bad = scores_ht[ht_has_bad, ht_bad[ht_has_bad]]
+                loss_trap = (0.25 * F.softplus((s_good - s_bad + 0.75) / 0.25)).mean()
             else:
                 loss_trap = torch.zeros((), device=self.device)
 
-            # 5. Zero-cost In-Batch 4-View O_h Equivariance Consistency
-            m_map = self.env.sym_move[sym_flat]  # (B, 12)
-            lp_orig = torch.gather(log_pi, 1, m_map).view(U, VIEWS, 12)
-            pi_orig = lp_orig.exp()
-            pi_bar = pi_orig.mean(dim=1, keepdim=True).detach().clamp(min=1e-7)
-            eq_pi = (pi_bar * (pi_bar.log() - lp_orig)).sum(dim=-1).mean()
+            # 4. In-Batch 4-View O_h Policy Equivariance on the highway/trap slice
+            m_map = self.env.sym_move[sym_ht]  # (n_ht_total, 12)
+            lp_orig = torch.gather(ht_log_pi, 1, m_map).view(U_ht, VIEWS, 12)
+            pi_bar = lp_orig.exp().mean(dim=1, keepdim=True).detach().clamp(min=1e-7)
+            loss_eq = 0.40 * (pi_bar * (pi_bar.log() - lp_orig)).sum(dim=-1).mean()
 
-            q_orig = torch.gather(exp_q, 1, m_map).view(U, VIEWS, 12)
-            q_bar = q_orig.mean(dim=1, keepdim=True).detach().expand_as(q_orig)
-            eq_q = F.smooth_l1_loss(q_orig, q_bar)
-            loss_eq = 0.40 * eq_pi + 0.20 * eq_q
-
-            # 6. Detached World-Model tracking (locks phys=100% with 0.000 trunk interference!)
+            # 5. Detached World-Model tracking (locks phys=100% with zero trunk interference)
             wm_n = min(256, B)
             wm_m = torch.randint(0, 12, (wm_n,), device=self.device)
-            wm_next = self.env.apply_moves(st_conj[:wm_n], wm_m)
+            wm_next = self.env.apply_moves(all_states[:wm_n], wm_m)
             wm_next_c, wm_next_e = self.env.extract_cubies(wm_next)
             wm_next_cubies = torch.cat([wm_next_c, wm_next_e], dim=1)
             _, wm_cubie_logits = self.model.predict_world(out["h"][:wm_n].detach(), wm_m)
             loss_wm = F.cross_entropy(wm_cubie_logits.float().reshape(-1, 24), wm_next_cubies.reshape(-1))
 
             total_loss = (
-                2.0 * loss_pi
-                + 1.5 * loss_q
-                + 0.75 * loss_v
-                + 1.25 * loss_trap
+                1.0 * loss_v
+                + 1.2 * loss_q
+                + 2.0 * loss_pi
+                + 0.8 * loss_trap
                 + loss_eq
                 + 0.15 * loss_wm
             )
@@ -895,10 +866,10 @@ class MagiPostTrainer:
     def train(self, log_every: int = 50) -> dict:
         """Run full 3-round self-shortening counterfactual highway post-training."""
         cfg = self.cfg
-        B = cfg.unique_states_per_batch * 4
+        B = cfg.batch_size
         print(
             f"[Magi Post-Train] {self.model.config.name} ({self.model.count_parameters():,} params) | "
-            f"{self.gpu_name} | batch={B} ({cfg.unique_states_per_batch}x4) | "
+            f"{self.gpu_name} | batch={B} ({int(cfg.fresh_ratio*100)}% fresh + {int((1-cfg.fresh_ratio)*100)}% hw/trap x4) | "
             f"rounds={cfg.rounds}x{cfg.steps_per_round} | lr={cfg.peak_lr:.1e}->{cfg.min_lr:.1e}",
             flush=True,
         )

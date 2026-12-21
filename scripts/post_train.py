@@ -17,9 +17,10 @@ def parse_args():
     p.add_argument("--out-dir", type=str, default="checkpoints/post_train", help="Output directory for v2.5 checkpoints")
     p.add_argument("--rounds", type=int, default=3, help="Self-shortening rounds")
     p.add_argument("--steps-per-round", type=int, default=4000, help="Gradient steps per round")
-    p.add_argument("--unique-batch", type=int, default=512, help="Unique states per batch (x4 O_h views)")
-    p.add_argument("--lr", type=float, default=4e-5, help="Peak learning rate")
-    p.add_argument("--mine-every", type=int, default=20, help="Mine counterfactual rollouts every N steps")
+    p.add_argument("--batch-size", type=int, default=2048, help="Total batch size (75%% fresh walks + 25%% hw/trap x4)")
+    p.add_argument("--fresh-ratio", type=float, default=0.75, help="Fraction of infinite fresh d=1..26 walks")
+    p.add_argument("--lr", type=float, default=2.5e-5, help="Peak learning rate")
+    p.add_argument("--mine-every", type=int, default=15, help="Mine counterfactual rollouts every N steps")
     p.add_argument("--mine-cubes", type=int, default=192, help="Cubes mined per mining call (x16 rollouts)")
     p.add_argument("--eval-every", type=int, default=500, help="Validate on disjoint seed=1337 every N steps")
     p.add_argument("--save-every", type=int, default=2000, help="Save periodic checkpoint every N steps")
@@ -35,7 +36,8 @@ def main():
         output_dir=args.out_dir,
         rounds=args.rounds,
         steps_per_round=args.steps_per_round,
-        unique_states_per_batch=args.unique_batch,
+        batch_size=args.batch_size,
+        fresh_ratio=args.fresh_ratio,
         peak_lr=args.lr,
         mine_every=args.mine_every,
         mine_cubes=args.mine_cubes,
