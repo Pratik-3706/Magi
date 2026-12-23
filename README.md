@@ -16,13 +16,15 @@
 
 No A\*, MCTS, beam search, CFOP, Kociemba, lookup tables, or LLMs. Built in PyTorch to train on a 4 GB RTX 2050 / Colab GPU. One standalone model handles `Scramble -> Solved`, `Solved -> Pattern`, arbitrary `A -> B` Repainting, and a **100.0% exact cube-physics World Model**.
 
-## Benchmarks (800 Unseen Cubes, Zero Tree Search)
+## Benchmarks (1,000 Unseen Cubes, Zero Tree Search)
 
-Evaluated on 800 unseen cubes (`seed=2026`, 100/depth across QTM `d=4..26` and 25-move WCA random scrambles, `max_steps=80`, RTX 2050). Every model gets the same `O_h` 8-angle (`8x3`) zero-search harness and every solution is verified bit-exact.
+Evaluated on **1,000 unseen stratified cubes** (`seed=2026`, 125/depth across QTM `d=4..26` and 25-move WCA random scrambles) plus **1,000 uniform random legal 3x3 cubes** (`seed=20260001`, `max_steps=80`, RTX 2050). Every model gets the same `O_h` 8-angle (`8x3`) zero-search harness and every solution is verified bit-exact.
 
-![Zero-Search 800-Cube Benchmark Table](src/assets/benchmark_magi_800.png)
+**Magi v3.6** (`66.1M` = `MagiNet` + 123K `HistoryAdapter`, trained via One-View RL + 8x3->1x1 self-distillation in [`colab_train_rl_dist.ipynb`](colab_train_rl_dist.ipynb)) reaches **`99.0%` (990/1,000)** in unmasked **`1v OPEN`** mode (no hard cancellation mask, no visited-state guard, no tree search — beating AlphaCube-base's `98.3%`), **`99.1%`** in standard 1-view, and **`100.0%` (1,000/1,000)** in `8x3` (`44.2` avg QTM, `145 ms/cube`) and `48x3` (`43.8` avg QTM).
 
-![Zero-Search 800-Cube Bar Comparison](src/assets/benchmark_bargraphs_800.png)
+![Zero-Search 1,000-Cube Benchmark Table](src/assets/benchmark_magi_1000.png)
+
+![Zero-Search 1,000-Cube Bar Comparison](src/assets/benchmark_bargraphs_1000.png)
 
 ## Architecture (`MagiNet`)
 
@@ -44,8 +46,8 @@ Current Cube (A) + Target Cube (B)
 **Training & Inference:**
 - GPU-native canonical QTM walks (`uint8` permutations) + 48x octahedral (`O_h`) symmetry augmentation.
 - `bfloat16` mixed precision + fused AdamW (~1.5 GB VRAM for the 66M `full` model).
-- Two-stage training: v2 curriculum pre-training (`d=6 -> 26`) + v2.5 counterfactual highway & trap-margin post-training (`src/training/post_train.py`).
-- Static-FP16 folded-embedding + 4-step CUDA-Graph inference engine (`FastMagiEngine`, ~158 ms/cube on RTX 2050).
+- Multi-stage training: v2 curriculum pre-training (`d=6 -> 26`), v2.5 counterfactual highway & trap-margin post-training (`src/training/post_train.py`), and v3.6 one-view RL + 8x3->1x1 self-distillation + 123K learned `HistoryAdapter` (`colab_train_rl_dist.ipynb`).
+- Static-FP16 folded-embedding + 4-step CUDA-Graph inference engine (`FastMagiEngine`, ~145 ms/cube on RTX 2050).
 
 **Presets:** `fast` (5.9M) · `medium` (24M) · `full` (66M) · `xl` (94.5M).
 
