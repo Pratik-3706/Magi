@@ -16,15 +16,17 @@
 
 No A\*, MCTS, beam search, CFOP, Kociemba, lookup tables, or LLMs. Built in PyTorch to train on a 4 GB RTX 2050 / Colab GPU. One standalone model handles `Scramble -> Solved`, `Solved -> Pattern`, arbitrary `A -> B` Repainting, and a **100.0% exact cube-physics World Model**.
 
-## Benchmarks (1,000 Unseen Cubes, Zero Tree Search)
+## Benchmarks (Equal 80-QTM Budget, Zero Tree Search)
 
-Evaluated on **1,000 unseen stratified cubes** (`seed=2026`, 125/depth across QTM `d=4..26` and 25-move WCA random scrambles) plus **1,000 uniform random legal 3x3 cubes** (`seed=20260001`, `max_steps=80`, RTX 2050). Every model gets the same `O_h` 8-angle (`8x3`) zero-search harness and every solution is verified bit-exact.
+Evaluated with an **equal 80-QTM budget** (quarter-turn = 1 QTM, half-turn = 2 QTM, Magi BF16 + FP32 `HistoryAdapter`, AlphaCube/FrugalCube FP32, RTX 2050) across **1,000 unseen stratified cubes** (`seed=2026`, 125/depth across QTM `d=4..26` and `WCA-25`) plus **4,000 uniform random legal 3x3 cubes** (`seed=20260002`, exact WCA random-state). Every model gets the same `O_h` 8-angle (`8x3`) zero-search harness and every solution is verified bit-exact on CPU.
 
-**Magi v3.6** (`66.1M` = `MagiNet` + 123K `HistoryAdapter`, trained via One-View RL + 8x3->1x1 self-distillation in [`colab_train_rl_dist.ipynb`](colab_train_rl_dist.ipynb)) reaches **`99.0%` (990/1,000)** in unmasked **`1v OPEN`** mode (no hard cancellation mask, no visited-state guard, no tree search — beating AlphaCube-base's `98.3%`), **`99.1%`** in standard 1-view, and **`100.0%` (1,000/1,000)** in `8x3` (`44.2` avg QTM, `145 ms/cube`) and `48x3` (`43.8` avg QTM).
+**Magi v3.6** (`66.1M` = `MagiNet` + 123K `HistoryAdapter`, trained via One-View RL + `8x3 -> 1x1` self-distillation in [`colab_train_rl_dist.ipynb`](colab_train_rl_dist.ipynb)) beats AlphaCube-large (`118.9M`) on solve rate in every mode:
+- **Stratified 1,000:** **`98.9%`** `1v OPEN` (`149 ms`, vs `68.2%`), **`99.0%`** `1v FULL` (`161 ms`, vs `98.6%`), and **`100.0%` (`1,000/1,000`)** at `8x3` (`44.2` QTM, `142 ms`) & `48x3` (`44.0` QTM, `168 ms`).
+- **Uniform 4,000:** **`97.2%`** (`3,887/4,000`) `1v OPEN` (vs `45.9%`), **`97.6%`** (`3,902/4,000`) `1v FULL` (vs `97.2%`), and **`100.0%` (`4,000/4,000`)** at `8x3` (vs `99.98%`, `3,999/4,000`).
 
-![Zero-Search 1,000-Cube Benchmark Table](src/assets/benchmark_magi_1000.png)
+![Zero-Search Equal-80-QTM Benchmark Table](src/assets/benchmark_magi_1000.png)
 
-![Zero-Search 1,000-Cube Bar Comparison](src/assets/benchmark_bargraphs_1000.png)
+![Zero-Search Equal-80-QTM Bar Comparison](src/assets/benchmark_bargraphs_1000.png)
 
 ## Architecture (`MagiNet`)
 
@@ -47,7 +49,7 @@ Current Cube (A) + Target Cube (B)
 - GPU-native canonical QTM walks (`uint8` permutations) + 48x octahedral (`O_h`) symmetry augmentation.
 - `bfloat16` mixed precision + fused AdamW (~1.5 GB VRAM for the 66M `full` model).
 - Multi-stage training: v2 curriculum pre-training (`d=6 -> 26`), v2.5 counterfactual highway & trap-margin post-training (`src/training/post_train.py`), and v3.6 one-view RL + 8x3->1x1 self-distillation + 123K learned `HistoryAdapter` (`colab_train_rl_dist.ipynb`).
-- Static-FP16 folded-embedding + 4-step CUDA-Graph inference engine (`FastMagiEngine`, ~145 ms/cube on RTX 2050).
+- Static-FP16/BF16 folded-embedding + 4-step CUDA-Graph inference engine (`FastMagiEngine`, ~142 ms/cube at `8x3` on RTX 2050).
 
 **Presets:** `fast` (5.9M) · `medium` (24M) · `full` (66M) · `xl` (94.5M).
 
