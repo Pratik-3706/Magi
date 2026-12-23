@@ -13,7 +13,7 @@ if REPO_ROOT not in sys.path:
 from src.cube.env import GPUCubeEnv
 from src.cube.moves import MOVE_NAMES
 from src.models.checkpoint import load_checkpoint_data
-from src.models.magi_net import MagiConfig, MagiNet
+from src.models.magi_net import HistoryAdapter, MagiConfig, MagiNet
 from src.training.solver import MagiSolver
 from src.training.trainer import MagiTrainer, TrainConfig
 from src.dashboard.server import DashboardServer
@@ -41,7 +41,12 @@ def load_model(checkpoint_path: str, device: str = "cuda"):
     model = MagiNet(mcfg).to(env.device)
     model.load_state_dict(ckpt["model_state"])
     model.eval()
-    return env, model, ckpt
+    adapter = None
+    if ckpt.get("adapter_state"):
+        adapter = HistoryAdapter().to(env.device)
+        adapter.load_state_dict(ckpt["adapter_state"], strict=True)
+        adapter.eval()
+    return env, model, ckpt, adapter
 
 
 def parse_args():
@@ -52,7 +57,8 @@ def parse_args():
     p.add_argument("--colors", type=str, default=None, help="54 comma-separated facelet color IDs (0..5)")
     p.add_argument("--syms", type=int, default=8, choices=[1, 8, 16, 48], help="O_h symmetry views on current state")
     p.add_argument("--restarts", type=int, default=3, help="Max independent zero-search neural attempts")
-    p.add_argument("--max-steps", type=int, default=60, help="Max moves per attempt")
+    p.add_argument("--max-steps", type=int, default=80, help="Max moves per attempt")
+    p.add_argument("--open", action="store_true", help="Pure neural 1-view unmasked OPEN mode (Magi v3.6 HistoryAdapter; zero hard masks/taboo)")
     p.add_argument("--device", type=str, default="cuda", help="cuda or cpu")
     p.add_argument("--ui", action="store_true", help="Launch interactive 3D dark-theme web UI with this model")
     p.add_argument("--port", type=int, default=8080, help="Port when using --ui")
@@ -91,9 +97,11 @@ def main():
             server.stop()
         return
 
-    env, model, ckpt = load_model(args.checkpoint, device=args.device)
-    solver = MagiSolver(env, model, fast=True)
-    print(f"[Magi] Loaded {args.checkpoint} ({model.count_parameters():,} params, step={ckpt.get('step', '?')})")
+    env, model, ckpt, adapter = load_model(args.checkpoint, device=args.device)
+    penalty_scale = float(ckpt.get("penalty_scale", 20.0))
+    solver = MagiSolver(env, model, fast=True, adapter=adapter, penalty_scale=penalty_scale)
+    extra = f" + HistoryAdapter ({sum(p.numel() for p in adapter.parameters()):,} params)" if adapter is not None else ""
+    print(f"[Magi] Loaded {args.checkpoint} ({model.count_parameters():,} params{extra}, step={ckpt.get('step', '?')})")
 
     if args.colors:
         vals = [int(x.strip()) for x in args.colors.split(",")]
@@ -116,8 +124,9 @@ def main():
     res = solver.solve(
         cur,
         max_steps=args.max_steps,
-        num_syms=args.syms,
-        restarts=args.restarts,
+        num_syms=1 if args.open else args.syms,
+        restarts=1 if args.open else args.restarts,
+        open_mode=args.open,
     )
     print(f"Scramble : {scramble_desc}")
     print(f"Solved   : {res['solved']} (in {res['steps']} moves, {res['elapsed_ms']} ms, attempts={res['attempts']})")

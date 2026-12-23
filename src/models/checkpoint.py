@@ -65,7 +65,20 @@ def load_checkpoint_data(path: str, map_location: Any = "cpu") -> dict[str, Any]
                 payload[k] = json.loads(v)
             except Exception:
                 payload[k] = v
-        payload["model_state"] = model_state
+        if any(k.startswith("backbone.") for k in model_state):
+            payload["model_state"] = {
+                k[len("backbone.") :]: v
+                for k, v in model_state.items()
+                if k.startswith("backbone.")
+            }
+            if any(k.startswith("adapter.") for k in model_state):
+                payload["adapter_state"] = {
+                    k[len("adapter.") :]: v
+                    for k, v in model_state.items()
+                    if k.startswith("adapter.")
+                }
+        else:
+            payload["model_state"] = model_state
         return payload
 
     return torch.load(path, map_location=map_location, weights_only=False)

@@ -235,3 +235,50 @@ def test_safetensors_roundtrip(tmp_path):
     assert loaded["model_config"]["name"] == "fast"
     for k, v in m.state_dict().items():
         assert torch.equal(v, loaded["model_state"][k]), f"Tensor mismatch on {k}"
+
+
+def test_v36_history_adapter_and_open_solver(env, tmp_path):
+    import json
+    from safetensors.torch import save_file
+    from src.models.checkpoint import load_checkpoint_data
+    from src.models.magi_net import HistoryAdapter
+    from src.training.solver import FastV36OpenEngine
+
+    cfg = PRESETS["fast"]
+    bb = MagiNet(cfg)
+    ad = HistoryAdapter()
+    weights = {"backbone." + k: v.detach().cpu().contiguous() for k, v in bb.state_dict().items()}
+    weights.update({"adapter." + k: v.detach().cpu().contiguous() for k, v in ad.state_dict().items()})
+    out_path = str(tmp_path / "magi_v36_test.safetensors")
+    save_file(
+        weights,
+        out_path,
+        metadata={
+            "architecture": "MagiNet+HistoryAdapter",
+            "model_config": json.dumps(cfg.__dict__),
+            "step": "57750",
+            "penalty_scale": "20.0",
+        },
+    )
+
+    loaded = load_checkpoint_data(out_path, map_location=env.device)
+    assert loaded["step"] == 57750
+    assert loaded["penalty_scale"] == 20.0
+    assert set(loaded["model_state"].keys()) == set(bb.state_dict().keys())
+    assert set(loaded["adapter_state"].keys()) == set(ad.state_dict().keys())
+
+    bb_d = MagiNet(cfg).to(env.device).eval()
+    bb_d.load_state_dict(loaded["model_state"], strict=True)
+    ad_d = HistoryAdapter().to(env.device).eval()
+    ad_d.load_state_dict(loaded["adapter_state"], strict=True)
+
+    solver_eager = MagiSolver(env, bb_d, fast=False, adapter=ad_d, penalty_scale=20.0)
+    res0 = solver_eager.solve(env.solved_perm, max_steps=10, open_mode=True)
+    assert res0["solved"] is True and res0["steps"] == 0
+
+    fast_open = FastV36OpenEngine(env, bb_d, adapter=ad_d, penalty_scale=20.0, dtype=torch.float32)
+    walks, _ = env.generate_canonical_walks(1, 4)
+    res_e = solver_eager.solve(walks[0, 4], max_steps=8, open_mode=True)
+    res_f = fast_open.solve(walks[0, 4], max_steps=8)
+    assert isinstance(res_e["solved"], bool) and isinstance(res_f["solved"], bool)
+    assert res_e["steps"] <= 8 and res_f["steps"] <= 8

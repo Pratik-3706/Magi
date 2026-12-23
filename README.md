@@ -60,14 +60,17 @@ Current Cube (A) + Target Cube (B)
 pip install -r requirements.txt
 pip install huggingface_hub
 
-# Download flagship v2.5 weights (66M safetensors, 800/800 at 8x3)
-python -c "from huggingface_hub import hf_hub_download; print(hf_hub_download('Pratik-3706/Magi', 'magi_v25_step12000.safetensors', local_dir='checkpoints'))"
+# Download flagship Magi v3.6 weights (66.1M safetensors: 98.9% 1v OPEN / 100.0% 8x3)
+python -c "from huggingface_hub import hf_hub_download; print(hf_hub_download('Pratik-3706/Magi', 'checkpoints/colab_ckpts/v3.6/magi_v36_best.safetensors', local_dir='.'))"
 
-# Solve a scramble from CLI (zero search)
-python -m scripts.solve --checkpoint checkpoints/magi_v25_step12000.safetensors --scramble "R U F' L D' R" --syms 8 --restarts 3
+# Solve in pure neural 1-view OPEN mode (HistoryAdapter only, zero hard masks/taboo)
+python -m scripts.solve --checkpoint checkpoints/colab_ckpts/v3.6/magi_v36_best.safetensors --scramble "R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2" --open
+
+# Solve in 8x3 zero-search mode (100.0% on 1,000 stratified & 4,000 uniform cubes)
+python -m scripts.solve --checkpoint checkpoints/colab_ckpts/v3.6/magi_v36_best.safetensors --scramble "R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2" --syms 8 --restarts 3
 
 # Launch the live 3D web dashboard (http://127.0.0.1:8080)
-python -m scripts.solve --checkpoint checkpoints/magi_v25_step12000.safetensors --ui --port 8080
+python -m scripts.solve --checkpoint checkpoints/colab_ckpts/v3.6/magi_v36_best.safetensors --ui --port 8080
 
 # Run tests
 python -m pytest
@@ -77,6 +80,9 @@ python -m scripts.train --preset full --steps 80000 --open --keep-alive
 
 # Run v2.5 post-training from a base checkpoint
 python -m scripts.post_train --init checkpoints/magi_full_step80000.safetensors
+
+# Run v3.6 One-View RL + 8x3->1x1 distillation + HistoryAdapter on Colab GPU
+# Open colab_train_rl_dist.ipynb in Google Colab
 ```
 
 *Note: AI was used to build the 3D web dashboard UI, brainstorming, and coding assistance only.*

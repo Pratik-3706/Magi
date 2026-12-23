@@ -254,3 +254,25 @@ class MagiNet(nn.Module):
 
     def count_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+
+class HistoryAdapter(nn.Module):
+    """123K-parameter 4-move history adapter for unmasked Magi v3.6 1v OPEN inference."""
+
+    def __init__(self, num_tokens: int = 13, emb_dim: int = 24, history_len: int = 4):
+        super().__init__()
+        self.history_len = history_len
+        self.padding_token = num_tokens - 1
+        self.embedding = nn.Embedding(num_tokens, emb_dim)
+        self.network = nn.Sequential(
+            nn.Linear(history_len * emb_dim, 256),
+            nn.SiLU(),
+            nn.Linear(256, 256),
+            nn.SiLU(),
+            nn.Linear(256, 128),
+            nn.SiLU(),
+            nn.Linear(128, 12),
+        )
+
+    def forward(self, history: torch.Tensor) -> torch.Tensor:
+        return self.network(self.embedding(history).flatten(1))

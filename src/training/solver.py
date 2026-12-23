@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from src.cube.env import GPUCubeEnv
 from src.cube.moves import MOVE_NAMES
 from src.cube.symmetries import CUBIE_TO_COLOR_TOKENS
-from src.models.magi_net import MagiNet
+from src.models.magi_net import HistoryAdapter, MagiNet
 
 
 # Move metadata for exact Abelian opposite-face non-cancellation (U/D=0, R/L=1, F/B=2)
@@ -492,17 +492,217 @@ class FastMagiEngine:
         return best_result
 
 
+class FastV36OpenEngine:
+    """Zero-guard 1-view Magi v3.6 engine (HistoryAdapter + 4-step CUDA Graph on CUDA)."""
+
+    def __init__(
+        self,
+        env: GPUCubeEnv,
+        model: MagiNet,
+        adapter: HistoryAdapter | None = None,
+        penalty_scale: float = 20.0,
+        dtype: torch.dtype | None = None,
+        chunk_steps: int = 4,
+    ):
+        self.env = env
+        self.device = env.device
+        self.chunk_steps = max(1, int(chunk_steps))
+        self.penalty_scale = float(penalty_scale)
+        self.adapter = adapter.to(self.device).float().eval() if adapter is not None else None
+        self.history_len = self.adapter.history_len if self.adapter is not None else 4
+        self.pad_token = self.adapter.padding_token if self.adapter is not None else 12
+        self.use_cuda_graph = self.device.type == "cuda"
+        if dtype is None:
+            dtype = torch.bfloat16 if (self.device.type == "cuda" and torch.cuda.is_bf16_supported()) else (
+                torch.float16 if self.device.type == "cuda" else torch.float32
+            )
+        self.fast = FastMagiEngine(env, model, dtype=dtype, chunk_steps=self.chunk_steps)
+        self._graph_cache: dict[int, dict] = {}
+
+    def _build_bundle(self, max_steps: int) -> dict:
+        pad_h = torch.full((1, self.history_len), self.pad_token, device=self.device, dtype=torch.long)
+        buf = {
+            "max_steps": max_steps,
+            "pad_h": pad_h,
+            "cur_perm": torch.zeros(54, device=self.device, dtype=torch.uint8),
+            "h4": pad_h.clone(),
+            "solved_flag": torch.zeros((), device=self.device, dtype=torch.bool),
+            "step_idx": torch.zeros((), device=self.device, dtype=torch.long),
+            "solve_step_out": torch.zeros((), device=self.device, dtype=torch.long),
+            "moves_out": torch.zeros(max_steps, device=self.device, dtype=torch.long),
+            "est_d_out": torch.zeros(max_steps, device=self.device, dtype=torch.float32),
+            "step_range": torch.arange(max_steps, device=self.device, dtype=torch.long),
+            "policy_alpha": torch.tensor(0.65, device=self.device, dtype=torch.float32),
+            "graph": None,
+        }
+
+        def one_step():
+            v_logits, q_logits, pi_logits, parity = self.fast.forward_folded(buf["cur_perm"].unsqueeze(0))
+            v_mask = self.fast.parity_allowed[parity]
+            est_d = (F.softmax(v_logits.masked_fill(~v_mask, -1e9), dim=-1) * self.fast.bin_values).sum(dim=-1)[0]
+            q_mask = self.fast.parity_allowed[1 - parity].unsqueeze(1)
+            exp_q = (F.softmax(q_logits.masked_fill(~q_mask, -1e9), dim=-1) * self.fast.bin_values).sum(dim=-1)[0]
+            lp = F.log_softmax(pi_logits, dim=-1)[0]
+            scores = buf["policy_alpha"] * lp - exp_q
+            if self.adapter is not None:
+                scores = scores - self.penalty_scale * torch.sigmoid(self.adapter(buf["h4"]))[0]
+            action = scores.argmax()
+            act1d = action.view(1)
+            active = (~buf["solved_flag"]) & (buf["step_idx"] < max_steps)
+            row_mask = (buf["step_range"] == buf["step_idx"].clamp(max=max_steps - 1)) & active
+            buf["moves_out"].copy_(torch.where(row_mask, action, buf["moves_out"]))
+            buf["est_d_out"].copy_(torch.where(row_mask, est_d, buf["est_d_out"]))
+
+            new_h4 = torch.cat([buf["h4"][:, 1:], act1d.view(1, 1)], dim=1)
+            buf["h4"].copy_(torch.where(active, new_h4, buf["h4"]))
+
+            move_perm = torch.index_select(self.env.moves, 0, act1d)[0]
+            next_perm = torch.index_select(buf["cur_perm"], 0, move_perm)
+            buf["cur_perm"].copy_(torch.where(active, next_perm, buf["cur_perm"]))
+
+            now_solved = (buf["cur_perm"] == self.env.solved_perm).all()
+            just_solved = active & now_solved
+            buf["solve_step_out"].copy_(torch.where(just_solved, buf["step_idx"] + 1, buf["solve_step_out"]))
+            buf["solved_flag"].copy_(buf["solved_flag"] | now_solved)
+            buf["step_idx"].add_(active.long())
+
+        def run_chunk():
+            for _ in range(self.chunk_steps):
+                one_step()
+
+        buf["run_chunk"] = run_chunk
+        if self.use_cuda_graph:
+            try:
+                s = torch.cuda.Stream(device=self.device)
+                s.wait_stream(torch.cuda.current_stream(self.device))
+                with torch.no_grad(), torch.cuda.stream(s):
+                    for _ in range(3):
+                        buf["cur_perm"].copy_(self.env.solved_perm)
+                        buf["h4"].copy_(buf["pad_h"])
+                        buf["solved_flag"].fill_(False)
+                        buf["step_idx"].zero_()
+                        buf["solve_step_out"].zero_()
+                        buf["moves_out"].zero_()
+                        buf["est_d_out"].zero_()
+                        run_chunk()
+                torch.cuda.current_stream(self.device).wait_stream(s)
+                g = torch.cuda.CUDAGraph()
+                with torch.no_grad(), torch.cuda.graph(g, stream=s):
+                    run_chunk()
+                torch.cuda.current_stream(self.device).wait_stream(s)
+                buf["graph"] = g
+            except Exception:
+                buf["graph"] = None
+        return buf
+
+    @torch.inference_mode()
+    def solve(
+        self,
+        current_state: torch.Tensor,
+        target_state: torch.Tensor | None = None,
+        max_steps: int = 80,
+        policy_alpha: float = 0.65,
+    ) -> dict:
+        t0 = time.perf_counter()
+        cur_perm = self.env.ensure_perms(current_state)[0]
+        if target_state is not None:
+            tgt_perm = self.env.ensure_perms(target_state)[0]
+            start_rel = self.env.repaint(cur_perm.unsqueeze(0), tgt_perm.unsqueeze(0))[0]
+        else:
+            tgt_perm = self.env.solved_perm.clone()
+            start_rel = cur_perm.clone()
+
+        if bool(self.env.is_solved(start_rel).item()):
+            return {
+                "solved": True,
+                "steps": 0,
+                "moves": [],
+                "move_names": [],
+                "initial_colors": self.env.perm_to_colors(cur_perm).cpu().tolist(),
+                "target_colors": self.env.perm_to_colors(tgt_perm).cpu().tolist(),
+                "final_colors": self.env.perm_to_colors(cur_perm).cpu().tolist(),
+                "pred_distances": [0.0],
+                "attempts": 1,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        buf = self._graph_cache.get(max_steps)
+        if buf is None:
+            buf = self._build_bundle(max_steps)
+            self._graph_cache[max_steps] = buf
+
+        buf["policy_alpha"].fill_(float(policy_alpha))
+        buf["cur_perm"].copy_(start_rel)
+        buf["h4"].copy_(buf["pad_h"])
+        buf["solved_flag"].fill_(False)
+        buf["step_idx"].zero_()
+        buf["solve_step_out"].zero_()
+        buf["moves_out"].zero_()
+        buf["est_d_out"].zero_()
+
+        solved = False
+        graph = buf["graph"]
+        run_chunk = buf["run_chunk"]
+        for _ in range(0, max_steps, self.chunk_steps):
+            if graph is not None:
+                graph.replay()
+            else:
+                run_chunk()
+            if bool(buf["solved_flag"].item()):
+                solved = True
+                break
+
+        steps_taken = int(buf["solve_step_out"].item()) if solved else max_steps
+        moves_taken = buf["moves_out"][:steps_taken].cpu().tolist()
+        pred_distances = [round(float(x), 2) for x in buf["est_d_out"][:steps_taken].cpu().tolist()]
+        if solved:
+            pred_distances.append(0.0)
+            final_actual = tgt_perm
+        else:
+            final_actual = cur_perm.clone()
+            for m in moves_taken:
+                final_actual = final_actual[self.env.moves[m]]
+
+        return {
+            "solved": solved,
+            "steps": steps_taken,
+            "moves": moves_taken,
+            "move_names": [MOVE_NAMES[m] for m in moves_taken],
+            "initial_colors": self.env.perm_to_colors(cur_perm).cpu().tolist(),
+            "target_colors": self.env.perm_to_colors(tgt_perm).cpu().tolist(),
+            "final_colors": self.env.perm_to_colors(final_actual).cpu().tolist(),
+            "pred_distances": pred_distances,
+            "attempts": 1,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+
 class MagiSolver:
     """Standalone zero-search neural cube solver."""
 
-    def __init__(self, env: GPUCubeEnv, model: MagiNet, fast: bool = False):
+    def __init__(
+        self,
+        env: GPUCubeEnv,
+        model: MagiNet,
+        fast: bool = False,
+        adapter: HistoryAdapter | None = None,
+        penalty_scale: float = 20.0,
+    ):
         self.env = env
         self.model = model
+        self.adapter = adapter.to(env.device).float().eval() if adapter is not None else None
+        self.penalty_scale = float(penalty_scale)
+        self._fast_enabled = bool(fast)
+        self._fast_dtype: torch.dtype | None = None
         self._fast: FastMagiEngine | None = FastMagiEngine(env, model) if fast else None
+        self._fast_open: FastV36OpenEngine | None = None
 
     def enable_fast(self, dtype: torch.dtype | None = None):
         """Build static FP16/BF16 + CUDA-Graph fast engine from current model weights."""
+        self._fast_enabled = True
+        self._fast_dtype = dtype
         self._fast = FastMagiEngine(self.env, self.model, dtype=dtype)
+        self._fast_open = None
 
     @torch.no_grad()
     def score_single_state(
@@ -563,8 +763,83 @@ class MagiSolver:
         retry_noise: float = 0.12,
         moe_mix: float = 0.5,
         stall_escape: bool = False,
+        open_mode: bool = False,
     ) -> dict:
         """Solve a single cube (or transform `current_state -> target_state`) with ZERO search."""
+        if open_mode:
+            if self._fast_enabled:
+                if self._fast_open is None:
+                    self._fast_open = FastV36OpenEngine(
+                        self.env,
+                        self.model,
+                        adapter=self.adapter,
+                        penalty_scale=self.penalty_scale,
+                        dtype=self._fast_dtype,
+                    )
+                return self._fast_open.solve(
+                    current_state=current_state,
+                    target_state=target_state,
+                    max_steps=max_steps,
+                    policy_alpha=policy_alpha,
+                )
+            t0 = time.perf_counter()
+            cur_perm = self.env.ensure_perms(current_state)[0]
+            if target_state is not None:
+                tgt_perm = self.env.ensure_perms(target_state)[0]
+                rel = self.env.repaint(cur_perm.unsqueeze(0), tgt_perm.unsqueeze(0))[0]
+            else:
+                tgt_perm = self.env.solved_perm.clone()
+                rel = cur_perm.clone()
+            actual = cur_perm.clone()
+            hist_len = self.adapter.history_len if self.adapter is not None else 4
+            pad_tok = self.adapter.padding_token if self.adapter is not None else 12
+            h4 = torch.full((1, hist_len), pad_tok, device=self.env.device, dtype=torch.long)
+            moves_taken: list[int] = []
+            pred_distances: list[float] = []
+            solved = bool(self.env.is_solved(rel).item())
+            if solved:
+                pred_distances.append(0.0)
+            else:
+                was_training = self.model.training
+                self.model.eval()
+                use_amp = self.env.device.type == "cuda"
+                amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+                for _ in range(max_steps):
+                    feats = self.env.extract_features(rel.unsqueeze(0))
+                    with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                        out = self.model(feats)
+                    exp_v = float(self.model.expected_value(out["v_logits"], feats["parity"])[0].item())
+                    exp_q = self.model.expected_q(out["q_logits"], feats["parity"])[0]
+                    log_pi = F.log_softmax(out["policy_logits"].float(), dim=-1)[0]
+                    scores = policy_alpha * log_pi - exp_q
+                    if self.adapter is not None:
+                        scores = scores - self.penalty_scale * torch.sigmoid(self.adapter(h4))[0]
+                    pred_distances.append(round(exp_v, 2))
+                    action = int(scores.argmax().item())
+                    moves_taken.append(action)
+                    h4 = torch.cat([h4[:, 1:], torch.tensor([[action]], device=self.env.device, dtype=torch.long)], dim=1)
+                    m_tensor = torch.tensor([action], device=self.env.device, dtype=torch.long)
+                    rel = self.env.apply_moves(rel.unsqueeze(0), m_tensor)[0]
+                    actual = self.env.apply_moves(actual.unsqueeze(0), m_tensor)[0]
+                    if bool(self.env.is_solved(rel).item()):
+                        solved = True
+                        pred_distances.append(0.0)
+                        break
+                if was_training:
+                    self.model.train()
+            return {
+                "solved": solved,
+                "steps": len(moves_taken),
+                "moves": moves_taken,
+                "move_names": [MOVE_NAMES[m] for m in moves_taken],
+                "initial_colors": self.env.perm_to_colors(cur_perm).cpu().tolist(),
+                "target_colors": self.env.perm_to_colors(tgt_perm).cpu().tolist(),
+                "final_colors": self.env.perm_to_colors(actual).cpu().tolist(),
+                "pred_distances": pred_distances,
+                "attempts": 1,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
         if self._fast is not None:
             return self._fast.solve(
                 current_state=current_state,
