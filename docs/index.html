@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magi v3.6 — In-Browser Zero-Search 3×3 Rubik's Cube AI</title>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok-bg: #052e16;
+      --ok-fg: #86efac;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 48px; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 12px; margin-bottom: 22px;
+    }
+    h1 { margin: 0; font-size: 1.65rem; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    .links a {
+      color: #93c5fd; text-decoration: none; font-weight: 600; font-size: 0.9rem;
+      margin-left: 14px;
+    }
+    .links a:hover { text-decoration: underline; }
+    .grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 20px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px;
+    }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    input[type="text"], select {
+      width: 100%; background: #0f172a; color: var(--text);
+      border: 1px solid #334155; border-radius: 9px; padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92rem;
+    }
+    .row { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+    button {
+      background: #1e293b; color: var(--text); border: 1px solid #334155;
+      border-radius: 9px; padding: 9px 14px; font-weight: 600; cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { background: #334155; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status-bar {
+      margin-top: 14px; padding: 10px 12px; border-radius: 10px;
+      background: #0f172a; border: 1px solid #1e293b; font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .progress {
+      height: 6px; background: #1e293b; border-radius: 999px; overflow: hidden; margin-top: 8px;
+    }
+    .progress > div { height: 100%; width: 0%; background: #3b82f6; transition: width 0.15s; }
+    .sol-box {
+      margin-top: 12px; background: #0f172a; border: 1px solid #1e293b;
+      border-radius: 10px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9rem; line-height: 1.55; min-height: 64px; word-break: break-word;
+    }
+    .badge {
+      display: inline-block; padding: 3px 10px; border-radius: 999px;
+      font-size: 0.78rem; font-weight: 700;
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge.wait { background: #1e293b; color: #93c5fd; }
+    .badge.err { background: #450a0a; color: #fca5a5; }
+    canvas {
+      display: block; margin: 0 auto; border-radius: 10px;
+      background: #0b1120; cursor: grab; max-width: 100%;
+    }
+    .viewer-head {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 10px; font-size: 0.86rem; color: var(--muted); flex-wrap: wrap; gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Magi v3.6 — Zero-Search Rubik's Cube AI</h1>
+        <div class="sub">Runs 100% in your browser via ONNX Runtime Web (INT8 · 62 MB · 1v OPEN · zero search, zero server)</div>
+      </div>
+      <div class="links">
+        <a href="https://github.com/Pratik-3706/Magi" target="_blank">GitHub</a>
+        <a href="https://huggingface.co/Pratik-3706/Magi" target="_blank">Hugging Face</a>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <label for="scramble">Scramble (Singmaster notation)</label>
+        <input id="scramble" type="text" value="R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2" />
+
+        <div class="row">
+          <button id="btn-rand">Random 20-Move</button>
+          <select id="preset" style="width:auto;flex:1;">
+            <option value="">Presets...</option>
+            <option value="R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2">WCA-20 Random</option>
+            <option value="U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2">Superflip (20 HTM)</option>
+            <option value="U2 D2 R2 L2 F2 B2">Checkerboard</option>
+            <option value="F L F U' R U F2 L2 U' L' B D' B' L2 U">Cube-in-a-Cube</option>
+          </select>
+          <button id="btn-solve" class="primary">Solve in Browser</button>
+        </div>
+
+        <div class="status-bar" id="status">
+          Click <strong>Solve in Browser</strong> — downloads Magi v3.6 INT8 (62 MB) once from Hugging Face and caches it locally.
+          <div class="progress"><div id="prog"></div></div>
+        </div>
+
+        <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;">
+          <label style="margin:0;">Verified QTM Solution</label>
+          <span id="badge" class="badge wait">READY</span>
+        </div>
+        <div class="sol-box" id="solution">Waiting for solve...</div>
+        <div class="sub" id="stats" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="viewer-head">
+          <span>Drag cube to rotate</span>
+          <span>Step <strong id="step-num" style="color:#fff;">0</strong> / <span id="step-tot">0</span> · Move: <strong id="mv-cur" style="color:#60a5fa;">Start</strong></span>
+        </div>
+        <canvas id="cv" width="400" height="330"></canvas>
+        <div class="row" style="justify-content:center;margin-top:14px;">
+          <button id="v-reset">Reset</button>
+          <button id="v-prev">Prev</button>
+          <button id="v-play" class="primary">Play</button>
+          <button id="v-next">Next</button>
+          <button id="v-end">End</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const MODEL_URL = "https://huggingface.co/Pratik-3706/Magi/resolve/main/onnx/magi_v36_open_int8.onnx";
+const MOVE_NAMES = ["U", "U'", "R", "R'", "F", "F'", "D", "D'", "L", "L'", "B", "B'"];
+const MOVES = [[6, 3, 0, 7, 4, 1, 8, 5, 2, 45, 46, 47, 12, 13, 14, 15, 16, 17, 9, 10, 11, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 18, 19, 20, 39, 40, 41, 42, 43, 44, 36, 37, 38, 48, 49, 50, 51, 52, 53], [2, 5, 8, 1, 4, 7, 0, 3, 6, 18, 19, 20, 12, 13, 14, 15, 16, 17, 36, 37, 38, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 45, 46, 47, 39, 40, 41, 42, 43, 44, 9, 10, 11, 48, 49, 50, 51, 52, 53], [0, 1, 20, 3, 4, 23, 6, 7, 26, 15, 12, 9, 16, 13, 10, 17, 14, 11, 18, 19, 29, 21, 22, 32, 24, 25, 35, 27, 28, 51, 30, 31, 48, 33, 34, 45, 36, 37, 38, 39, 40, 41, 42, 43, 44, 8, 46, 47, 5, 49, 50, 2, 52, 53], [0, 1, 51, 3, 4, 48, 6, 7, 45, 11, 14, 17, 10, 13, 16, 9, 12, 15, 18, 19, 2, 21, 22, 5, 24, 25, 8, 27, 28, 20, 30, 31, 23, 33, 34, 26, 36, 37, 38, 39, 40, 41, 42, 43, 44, 35, 46, 47, 32, 49, 50, 29, 52, 53], [0, 1, 2, 3, 4, 5, 44, 41, 38, 6, 10, 11, 7, 13, 14, 8, 16, 17, 24, 21, 18, 25, 22, 19, 26, 23, 20, 15, 12, 9, 30, 31, 32, 33, 34, 35, 36, 37, 27, 39, 40, 28, 42, 43, 29, 45, 46, 47, 48, 49, 50, 51, 52, 53], [0, 1, 2, 3, 4, 5, 9, 12, 15, 29, 10, 11, 28, 13, 14, 27, 16, 17, 20, 23, 26, 19, 22, 25, 18, 21, 24, 38, 41, 44, 30, 31, 32, 33, 34, 35, 36, 37, 8, 39, 40, 7, 42, 43, 6, 45, 46, 47, 48, 49, 50, 51, 52, 53], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 24, 25, 26, 18, 19, 20, 21, 22, 23, 42, 43, 44, 33, 30, 27, 34, 31, 28, 35, 32, 29, 36, 37, 38, 39, 40, 41, 51, 52, 53, 45, 46, 47, 48, 49, 50, 15, 16, 17], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 51, 52, 53, 18, 19, 20, 21, 22, 23, 15, 16, 17, 29, 32, 35, 28, 31, 34, 27, 30, 33, 36, 37, 38, 39, 40, 41, 24, 25, 26, 45, 46, 47, 48, 49, 50, 42, 43, 44], [53, 1, 2, 50, 4, 5, 47, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 0, 19, 20, 3, 22, 23, 6, 25, 26, 18, 28, 29, 21, 31, 32, 24, 34, 35, 42, 39, 36, 43, 40, 37, 44, 41, 38, 45, 46, 33, 48, 49, 30, 51, 52, 27], [18, 1, 2, 21, 4, 5, 24, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 27, 19, 20, 30, 22, 23, 33, 25, 26, 53, 28, 29, 50, 31, 32, 47, 34, 35, 38, 41, 44, 37, 40, 43, 36, 39, 42, 45, 46, 6, 48, 49, 3, 51, 52, 0], [11, 14, 17, 3, 4, 5, 6, 7, 8, 9, 10, 35, 12, 13, 34, 15, 16, 33, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 36, 39, 42, 2, 37, 38, 1, 40, 41, 0, 43, 44, 51, 48, 45, 52, 49, 46, 53, 50, 47], [42, 39, 36, 3, 4, 5, 6, 7, 8, 9, 10, 0, 12, 13, 1, 15, 16, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 17, 14, 11, 33, 37, 38, 34, 40, 41, 35, 43, 44, 47, 50, 53, 46, 49, 52, 45, 48, 51]];
+const CORNER_REF_SLOTS = [33, 27, 0, 6, 35, 29, 2, 8];
+const EDGE_REF_SLOTS = [30, 50, 21, 3, 34, 28, 1, 7, 32, 48, 23, 5];
+const STICKER_TO_CORNER = [6, -1, 18, -1, -1, -1, 9, -1, 21, 22, -1, 20, -1, -1, -1, 17, -1, 13, 10, -1, 23, -1, -1, -1, 5, -1, 16, 3, -1, 15, -1, -1, -1, 0, -1, 12, 7, -1, 11, -1, -1, -1, 2, -1, 4, 19, -1, 8, -1, -1, -1, 14, -1, 1];
+const STICKER_TO_EDGE = [-1, 12, -1, 6, -1, 22, -1, 14, -1, -1, 23, -1, 21, -1, 19, -1, 17, -1, -1, 15, -1, 4, -1, 20, -1, 11, -1, -1, 10, -1, 0, -1, 16, -1, 8, -1, -1, 7, -1, 3, -1, 5, -1, 1, -1, -1, 13, -1, 18, -1, 2, -1, 9, -1];
+const MOVE_MAP = Object.fromEntries(MOVE_NAMES.map((n, i) => [n, i]));
+
+function solvedPerm() {
+  const a = new Uint8Array(54);
+  for (let i = 0; i < 54; i++) a[i] = i;
+  return a;
+}
+
+function isSolved(p) {
+  for (let i = 0; i < 54; i++) if (p[i] !== i) return false;
+  return true;
+}
+
+function applyMove(p, m) {
+  const mp = MOVES[m];
+  const out = new Uint8Array(54);
+  for (let i = 0; i < 54; i++) out[i] = p[mp[i]];
+  return out;
+}
+
+function permToColors(p) {
+  const c = new Uint8Array(54);
+  for (let i = 0; i < 54; i++) c[i] = Math.floor(p[i] / 9);
+  return c;
+}
+
+function extractFeatures(p) {
+  const c20 = new BigInt64Array(20);
+  const cpos = new Int32Array(8);
+  for (let i = 0; i < 8; i++) {
+    const st = STICKER_TO_CORNER[p[CORNER_REF_SLOTS[i]]];
+    c20[i] = BigInt(st);
+    cpos[i] = Math.floor(st / 3);
+  }
+  for (let j = 0; j < 12; j++) {
+    c20[8 + j] = BigInt(STICKER_TO_EDGE[p[EDGE_REF_SLOTS[j]]]);
+  }
+  let inv = 0;
+  for (let i = 0; i < 8; i++)
+    for (let j = i + 1; j < 8; j++)
+      if (cpos[i] > cpos[j]) inv++;
+  return { c20, parity: BigInt(inv & 1) };
+}
+
+function parseScramble(text) {
+  const out = [];
+  const toks = text.replace(/[’′]/g, "'").trim().split(/\s+/).filter(Boolean);
+  for (const t of toks) {
+    if (t.endsWith("2") && (t.slice(0, -1) in MOVE_MAP)) {
+      const m = MOVE_MAP[t.slice(0, -1)];
+      out.push(m, m);
+    } else if (t in MOVE_MAP) {
+      out.push(MOVE_MAP[t]);
+    } else {
+      throw new Error("Invalid move token: " + t);
+    }
+  }
+  return out;
+}
+
+function randomScramble(depth = 20) {
+  const faces = ["U", "D", "L", "R", "F", "B"];
+  const suf = ["", "'", "2"];
+  const res = [];
+  let prev = null;
+  for (let i = 0; i < depth; i++) {
+    const cand = faces.filter(f => f !== prev);
+    const f = cand[Math.floor(Math.random() * cand.length)];
+    res.push(f + suf[Math.floor(Math.random() * 3)]);
+    prev = f;
+  }
+  return res.join(" ");
+}
+
+// ── 3D Interactive Canvas Viewer ─────────────────────────────────────────────
+const PAL = ["#f8fafc", "#ef4444", "#22c55e", "#facc15", "#f97316", "#3b82f6"];
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+let frames = [permToColors(solvedPerm())];
+let solMoves = [];
+let fIdx = 0, playing = false, timer = null;
+let yaw = -0.62, pitch = 0.48, dragging = false, lx = 0, ly = 0;
+
+function rot3(p) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = p[0] * cy + p[2] * sy, z1 = -p[0] * sy + p[2] * cy;
+  return [x1, p[1] * cp - z1 * sp, p[1] * sp + z1 * cp];
+}
+
+function drawCube() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const defs = [
+    [[0, 1, 0],  [1, 0, 0],  [0, 0, 1]],
+    [[1, 0, 0],  [0, 0, -1], [0, -1, 0]],
+    [[0, 0, 1],  [1, 0, 0],  [0, -1, 0]],
+    [[0, -1, 0], [1, 0, 0],  [0, 0, -1]],
+    [[-1, 0, 0], [0, 0, 1],  [0, -1, 0]],
+    [[0, 0, -1], [-1, 0, 0], [0, -1, 0]],
+  ];
+  const colors = frames[fIdx] || frames[0];
+  const quads = [], pad = 0.08, s = 2.0 / 3.0;
+  for (let f = 0; f < 6; f++) {
+    const [n, u, v] = defs[f];
+    if (rot3(n)[2] <= -0.05) continue;
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const u0 = -1 + c * s + pad * s, u1 = -1 + (c + 1) * s - pad * s;
+        const v0 = -1 + r * s + pad * s, v1 = -1 + (r + 1) * s - pad * s;
+        const pts = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([uu, vv]) =>
+          rot3([n[0] + uu * u[0] + vv * v[0], n[1] + uu * u[1] + vv * v[1], n[2] + uu * u[2] + vv * v[2]])
+        );
+        const z = (pts[0][2] + pts[1][2] + pts[2][2] + pts[3][2]) / 4;
+        quads.push({ pts, z, col: PAL[colors[f * 9 + r * 3 + c]] });
+      }
+    }
+  }
+  quads.sort((a, b) => a.z - b.z);
+  const scale = 92, cx = cv.width / 2, cy = cv.height / 2;
+  for (const q of quads) {
+    ctx.beginPath();
+    q.pts.forEach((p, i) => {
+      const k = 4.6 / (4.6 - p[2]);
+      const sx = cx + p[0] * scale * k, sy = cy - p[1] * scale * k;
+      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.closePath();
+    ctx.fillStyle = q.col; ctx.fill();
+    ctx.strokeStyle = "#020617"; ctx.lineWidth = 2.2; ctx.stroke();
+  }
+  document.getElementById("step-num").textContent = fIdx;
+  document.getElementById("step-tot").textContent = solMoves.length;
+  document.getElementById("mv-cur").textContent = fIdx === 0 ? "Start" : solMoves[fIdx - 1];
+}
+
+function stopPlay() { playing = false; if (timer) clearInterval(timer); timer = null; document.getElementById("v-play").textContent = "Play"; }
+function startPlay() {
+  if (fIdx >= frames.length - 1) fIdx = 0;
+  playing = true; document.getElementById("v-play").textContent = "Pause";
+  timer = setInterval(() => {
+    if (fIdx < frames.length - 1) { fIdx++; drawCube(); } else stopPlay();
+  }, 200);
+}
+
+document.getElementById("v-play").onclick = () => playing ? stopPlay() : startPlay();
+document.getElementById("v-reset").onclick = () => { stopPlay(); fIdx = 0; drawCube(); };
+document.getElementById("v-prev").onclick = () => { stopPlay(); fIdx = Math.max(0, fIdx - 1); drawCube(); };
+document.getElementById("v-next").onclick = () => { stopPlay(); fIdx = Math.min(frames.length - 1, fIdx + 1); drawCube(); };
+document.getElementById("v-end").onclick = () => { stopPlay(); fIdx = frames.length - 1; drawCube(); };
+
+cv.onmousedown = e => { dragging = true; lx = e.clientX; ly = e.clientY; cv.style.cursor = "grabbing"; };
+window.addEventListener("mouseup", () => { dragging = false; cv.style.cursor = "grab"; });
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  yaw += (e.clientX - lx) * 0.01;
+  pitch = Math.max(-1.3, Math.min(1.3, pitch + (e.clientY - ly) * 0.01));
+  lx = e.clientX; ly = e.clientY;
+  drawCube();
+});
+
+function previewScramble() {
+  try {
+    const acts = parseScramble(document.getElementById("scramble").value);
+    let p = solvedPerm();
+    for (const a of acts) p = applyMove(p, a);
+    stopPlay(); frames = [permToColors(p)]; solMoves = []; fIdx = 0; drawCube();
+  } catch (_) {}
+}
+
+// ── ONNX Runtime Web Session ─────────────────────────────────────────────────
+let session = null;
+
+async function loadSession() {
+  if (session) return session;
+  const st = document.getElementById("status");
+  const prog = document.getElementById("prog");
+  st.firstChild.textContent = "Downloading Magi v3.6 INT8 (62 MB) from Hugging Face... ";
+  const resp = await fetch(MODEL_URL);
+  if (!resp.ok) throw new Error("Model download failed: HTTP " + resp.status);
+  const total = Number(resp.headers.get("Content-Length") || 62200000);
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    prog.style.width = Math.min(100, (100 * loaded / total)).toFixed(1) + "%";
+  }
+  const buf = new Uint8Array(loaded);
+  let off = 0;
+  for (const ch of chunks) { buf.set(ch, off); off += ch.byteLength; }
+  st.firstChild.textContent = "Initializing ONNX Runtime Web... ";
+  ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+  session = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  prog.style.width = "100%";
+  st.firstChild.textContent = "Model loaded in browser (WASM INT8 · cached). Ready! ";
+  return session;
+}
+
+async function solveNow() {
+  const btn = document.getElementById("btn-solve");
+  const badge = document.getElementById("badge");
+  const solEl = document.getElementById("solution");
+  const statsEl = document.getElementById("stats");
+  btn.disabled = true;
+  try {
+    const acts = parseScramble(document.getElementById("scramble").value);
+    let p = solvedPerm();
+    for (const a of acts) p = applyMove(p, a);
+    const startP = p.slice();
+
+    badge.className = "badge wait"; badge.textContent = "LOADING / SOLVING...";
+    const sess = await loadSession();
+
+    const h4 = new BigInt64Array([12n, 12n, 12n, 12n]);
+    const outMoves = [];
+    const outFrames = [permToColors(p)];
+    const t0 = performance.now();
+
+    for (let step = 0; step < 80; step++) {
+      if (isSolved(p)) break;
+      const { c20, parity } = extractFeatures(p);
+      const feeds = {
+        cubies20: new ort.Tensor("int64", c20, [1, 20]),
+        parity: new ort.Tensor("int64", new BigInt64Array([parity]), [1]),
+        history4: new ort.Tensor("int64", h4.slice(), [1, 4]),
+      };
+      const res = await sess.run(feeds);
+      const sc = res.scores.data;
+      let bestA = 0, bestV = sc[0];
+      for (let a = 1; a < 12; a++) if (sc[a] > bestV) { bestV = sc[a]; bestA = a; }
+      outMoves.push(bestA);
+      h4[0] = h4[1]; h4[1] = h4[2]; h4[2] = h4[3]; h4[3] = BigInt(bestA);
+      p = applyMove(p, bestA);
+      outFrames.push(permToColors(p));
+    }
+    const ms = performance.now() - t0;
+
+    // Independent replay verification
+    let rep = startP.slice();
+    for (const m of outMoves) rep = applyMove(rep, m);
+    const ok = isSolved(rep);
+
+    stopPlay();
+    frames = outFrames;
+    solMoves = outMoves.map(m => MOVE_NAMES[m]);
+    fIdx = 0;
+    drawCube();
+
+    badge.className = "badge " + (ok ? "ok" : "err");
+    badge.textContent = ok ? "SOLVED · REPLAY VERIFIED" : "UNSOLVED (80 QTM CAP)";
+    solEl.textContent = solMoves.length ? solMoves.join(" ") : "(already solved)";
+    statsEl.textContent = `${solMoves.length} QTM · ${ms.toFixed(0)} ms in browser · 1v OPEN (zero hard masks, zero search)`;
+  } catch (err) {
+    badge.className = "badge err"; badge.textContent = "ERROR";
+    solEl.textContent = String(err);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("btn-solve").onclick = solveNow;
+document.getElementById("btn-rand").onclick = () => {
+  document.getElementById("scramble").value = randomScramble(20);
+  previewScramble();
+};
+document.getElementById("preset").onchange = e => {
+  if (e.target.value) {
+    document.getElementById("scramble").value = e.target.value;
+    previewScramble();
+  }
+};
+document.getElementById("scramble").addEventListener("input", previewScramble);
+previewScramble();
+</script>
+</body>
+</html>
