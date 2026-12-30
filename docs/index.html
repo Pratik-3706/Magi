@@ -12,6 +12,8 @@
     :root {
       --paper: #f6f4ef;
       --paper-2: #ede9e0;
+      --surface: #fbfaf7;
+      --stage-bg: #efeae0;
       --ink: #161614;
       --ink-2: #4f4c45;
       --muted: #7a766d;
@@ -21,9 +23,26 @@
       --vermilion-dark: #a63712;
       --forest: #1f5c3a;
       --forest-bg: #e4f0e8;
+      --notice-bg: #efeae0;
       --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --serif: "Newsreader", Georgia, serif;
       --sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    }
+    :root[data-theme="dark"] {
+      --paper: #141311;
+      --paper-2: #1f1d1a;
+      --surface: #1a1815;
+      --stage-bg: #0f0e0c;
+      --ink: #ece8df;
+      --ink-2: #b5afa3;
+      --muted: #847e73;
+      --rule: #2c2924;
+      --rule-strong: #423d36;
+      --vermilion: #e05a2b;
+      --vermilion-dark: #c5481d;
+      --forest: #4db87a;
+      --forest-bg: #16291e;
+      --notice-bg: #1c1a17;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -33,6 +52,7 @@
       color: var(--ink);
       font-family: var(--sans);
       -webkit-font-smoothing: antialiased;
+      transition: background 0.18s ease, color 0.18s ease;
     }
     .shell {
       max-width: 1180px;
@@ -74,6 +94,7 @@
     }
     .nav {
       display: flex;
+      align-items: center;
       gap: 20px;
       font-family: var(--mono);
       font-size: 0.8rem;
@@ -85,6 +106,18 @@
       padding-bottom: 2px;
     }
     .nav a:hover { border-bottom-color: var(--vermilion); color: var(--vermilion); }
+    .theme-toggle {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.04em;
+      padding: 4px 10px;
+      border: 1px solid var(--rule-strong);
+      background: transparent;
+      color: var(--ink);
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .theme-toggle:hover { border-color: var(--ink); background: var(--paper-2); }
 
     /* Two-column editorial workspace */
     .workspace {
@@ -100,7 +133,7 @@
     /* Cube stage */
     .stage-wrap {
       border: 1px solid var(--rule-strong);
-      background: #efeae0;
+      background: var(--stage-bg);
       position: relative;
     }
     .stage-bar {
@@ -151,12 +184,25 @@
     }
     .lede {
       font-family: var(--serif);
-      font-size: 1.12rem;
+      font-size: 1.1rem;
       line-height: 1.5;
       color: var(--ink);
       margin: 0;
     }
     .lede em { font-style: italic; color: var(--ink-2); }
+
+    .build-note {
+      border-left: 2.5px solid var(--vermilion);
+      background: var(--notice-bg);
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+    .build-note strong { color: var(--ink); }
+    .build-note a { color: var(--vermilion); text-decoration: none; border-bottom: 1px solid var(--vermilion); }
+    .build-note a:hover { opacity: 0.8; }
 
     .section-label {
       display: flex;
@@ -174,7 +220,7 @@
       width: 100%;
       min-height: 66px;
       resize: vertical;
-      background: #fbfaf7;
+      background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--rule-strong);
       padding: 10px 12px;
@@ -284,7 +330,7 @@
       max-height: 170px;
       overflow-y: auto;
       padding: 10px;
-      background: #fbfaf7;
+      background: var(--surface);
       border: 1px solid var(--rule);
       font-family: var(--mono);
       font-size: 0.8rem;
@@ -301,6 +347,63 @@
     .mv:hover { border-color: var(--ink); }
     .mv.done { background: var(--paper-2); color: var(--muted); border-color: var(--rule); }
     .mv.active { background: var(--vermilion); color: #fff; border-color: var(--vermilion); font-weight: 600; }
+
+    /* Verified benchmarks gallery */
+    .benchmarks {
+      margin-top: 44px;
+      padding-top: 24px;
+      border-top: 1.5px solid var(--ink);
+    }
+    .bench-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .bench-head h2 {
+      font-family: var(--serif);
+      font-size: 1.45rem;
+      font-weight: 600;
+      margin: 0;
+      letter-spacing: -0.015em;
+    }
+    .bench-head span {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .bench-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+    }
+    .bench-card {
+      border: 1px solid var(--rule-strong);
+      background: var(--surface);
+      padding: 12px;
+    }
+    .bench-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #ffffff;
+      border: 1px solid var(--rule);
+    }
+    .bench-cap {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      color: var(--ink-2);
+    }
+    .bench-cap a { color: var(--vermilion); text-decoration: none; border-bottom: 1px solid transparent; }
+    .bench-cap a:hover { border-bottom-color: var(--vermilion); }
 
     /* Provenance footer */
     .colophon {
@@ -331,12 +434,13 @@
     <header class="masthead">
       <div class="brand">
         <h1>Magi</h1>
-        <span class="edition">v3.6 · 1v OPEN · In-Browser ONNX INT8</span>
+        <span class="edition">v3.6 · Tiny Browser Edition (INT8 · 1v OPEN)</span>
       </div>
       <nav class="nav">
         <a href="https://github.com/Pratik-3706/Magi/blob/main/scripts/benchmark.py" target="_blank">Benchmark</a>
         <a href="https://github.com/Pratik-3706/Magi" target="_blank">Code</a>
         <a href="https://huggingface.co/Pratik-3706/Magi" target="_blank">Weights</a>
+        <button class="theme-toggle" id="btn-theme" type="button" aria-label="Toggle color theme">Dark</button>
       </nav>
     </header>
 
@@ -366,9 +470,13 @@
 
       <aside class="panel">
         <p class="lede">
-          A 66.1M-parameter neural network solving any 3×3 Rubik's Cube with <em>zero tree search</em>,
-          <em>zero hard move masks</em>, and <em>zero visited-state tables</em> — running locally inside your browser.
+          Zero-search neural Rubik's Cube solver running locally in your browser with <em>zero tree search</em>,
+          <em>zero hard move masks</em>, and <em>zero visited-state tables</em>.
         </p>
+
+        <div class="build-note">
+          <strong>Tiny browser build:</strong> This trial runs a compact <strong>62.2 MB INT8</strong> single-view (<code>1v OPEN</code>) WebAssembly build — <em>not</em> the full-precision 66.1M GPU checkpoint or the 100% <code>8×3</code> multi-view solver. For the full 66.1M model, run PyTorch locally from <a href="https://huggingface.co/Pratik-3706/Magi" target="_blank">Hugging Face</a>.
+        </div>
 
         <div>
           <div class="section-label">
@@ -417,6 +525,42 @@
         </div>
       </aside>
     </main>
+
+    <section class="benchmarks" id="benchmarks">
+      <div class="bench-head">
+        <h2>Verified Benchmarks (Full 66.1M PyTorch Release)</h2>
+        <span>Equal 80-QTM budget · Zero tree search · 100% CPU 54-sticker replay verified</span>
+      </div>
+      <div class="bench-grid">
+        <figure class="bench-card" style="margin:0;">
+          <a href="assets/reproducible_benchmark.png" target="_blank">
+            <img src="assets/reproducible_benchmark.png" alt="Reproducible Equal 80-QTM Benchmark Verification" loading="lazy" />
+          </a>
+          <figcaption class="bench-cap">
+            <span>Reproducible CLI verification (Stratified-1,000 + Uniform-4,000 + 100K A100 Loop-Dependency Study)</span>
+            <a href="https://github.com/Pratik-3706/Magi/blob/main/benchmarks/results_equal80qtm.json" target="_blank">Raw JSON &amp; SHA-256 →</a>
+          </figcaption>
+        </figure>
+        <figure class="bench-card" style="margin:0;">
+          <a href="assets/benchmark_magi_1000.png" target="_blank">
+            <img src="assets/benchmark_magi_1000.png" alt="Full Equal 80-QTM Zero-Search Benchmark Table" loading="lazy" />
+          </a>
+          <figcaption class="bench-cap">
+            <span>Depth-by-depth breakdown across FrugalCube, Magi v3.6, AlphaCube-base, and AlphaCube-large</span>
+            <a href="https://github.com/Pratik-3706/Magi/blob/main/scripts/benchmark.py" target="_blank">Reproduce CLI →</a>
+          </figcaption>
+        </figure>
+        <figure class="bench-card" style="margin:0;">
+          <a href="assets/benchmark_bargraphs_1000.png" target="_blank">
+            <img src="assets/benchmark_bargraphs_1000.png" alt="Zero-Search Bar Comparison" loading="lazy" />
+          </a>
+          <figcaption class="bench-cap">
+            <span>Pure neural 1v OPEN solve rate, guarded solve rate, deep QTM length, and RTX 2050 inference latency</span>
+            <a href="https://huggingface.co/Pratik-3706/Magi" target="_blank">Full 66.1M Weights →</a>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
 
     <footer class="colophon">
       <div>
@@ -597,10 +741,11 @@ function renderScene(now) {
   ctx.clearRect(0, 0, W, H);
 
   // Subtle architectural ground shadow
+  const isDark = document.documentElement.dataset.theme === "dark";
   ctx.save();
   const grad = ctx.createRadialGradient(W * 0.5, H * 0.85, 8, W * 0.5, H * 0.85, 130);
-  grad.addColorStop(0, "rgba(22,22,20,0.14)");
-  grad.addColorStop(1, "rgba(22,22,20,0)");
+  grad.addColorStop(0, isDark ? "rgba(0,0,0,0.48)" : "rgba(22,22,20,0.14)");
+  grad.addColorStop(1, isDark ? "rgba(0,0,0,0)" : "rgba(22,22,20,0)");
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.ellipse(W * 0.5, H * 0.85, 130, 26, 0, 0, Math.PI * 2);
@@ -656,7 +801,9 @@ function renderScene(now) {
         return rotCam(pt);
       });
       const zBody = (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25;
-      polys.push({ pts: corners, z: zBody, fill: shadeHex(BODY_COLOR, lum), stroke: "#111110" });
+      const bodyBase = isDark ? "#282623" : BODY_COLOR;
+      const seamStroke = isDark ? "#0d0c0b" : "#111110";
+      polys.push({ pts: corners, z: zBody, fill: shadeHex(bodyBase, lum), stroke: seamStroke });
 
       const stIdx = CUBIE_STICKER.get(`${cx},${cy},${cz},${f}`);
       if (stIdx !== undefined) {
@@ -925,7 +1072,22 @@ document.getElementById("btn-copy").onclick = () => {
 };
 document.getElementById("scramble").addEventListener("input", previewScramble);
 
+// Theme toggle (persisted + respects prefers-color-scheme)
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const btn = document.getElementById("btn-theme");
+  btn.textContent = theme === "dark" ? "Light" : "Dark";
+  try { localStorage.setItem("magi-theme", theme); } catch (_) {}
+  renderScene(performance.now());
+}
+const savedTheme = (() => { try { return localStorage.getItem("magi-theme"); } catch (_) { return null; } })();
+const initialTheme = savedTheme || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.getElementById("btn-theme").onclick = () => {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+};
+
 resizeCanvas();
+applyTheme(initialTheme);
 previewScramble();
 </script>
 </body>
