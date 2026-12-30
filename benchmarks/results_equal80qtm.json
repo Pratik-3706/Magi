@@ -1,0 +1,168 @@
+{
+  "meta": {
+    "device": "NVIDIA GeForce RTX 2050",
+    "magi_amp": "torch.bfloat16",
+    "max_qtm": 80,
+    "models": [
+      "magi_v36",
+      "ac_large"
+    ],
+    "seed_strat": 2026,
+    "seed_unif": 20260002,
+    "stratified_sha256": "6fdca6ba839535c903bc6d2b167d3f784dd2b2447bba8e1301e1622d68c73d51",
+    "uniform_sha256": "17e749555bad785ddd84a1ec4bba68ebb8e3871286c516e5c8aa9d3642afac54",
+    "elapsed_sec": 348.2
+  },
+  "stratified": [
+    {
+      "name": "Magi v3.6 (1v OPEN)",
+      "solved": 989,
+      "total": 1000,
+      "pct": 98.9,
+      "deep_qtm": 46.84,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 100.0,
+        "d=12": 100.0,
+        "d=16": 100.0,
+        "d=20": 98.4,
+        "d=26": 97.6,
+        "WCA-25": 95.2
+      },
+      "loop_misses": 1
+    },
+    {
+      "name": "Magi v3.6 (1v FULL)",
+      "solved": 990,
+      "total": 1000,
+      "pct": 99.0,
+      "deep_qtm": 46.87,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 100.0,
+        "d=12": 100.0,
+        "d=16": 100.0,
+        "d=20": 98.4,
+        "d=26": 98.4,
+        "WCA-25": 95.2
+      }
+    },
+    {
+      "name": "Magi v3.6 (8x3)",
+      "solved": 1000,
+      "total": 1000,
+      "pct": 100.0,
+      "deep_qtm": 44.23,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 100.0,
+        "d=12": 100.0,
+        "d=16": 100.0,
+        "d=20": 100.0,
+        "d=26": 100.0,
+        "WCA-25": 100.0
+      }
+    },
+    {
+      "name": "AC-large (1v OPEN)",
+      "solved": 682,
+      "total": 1000,
+      "pct": 68.2,
+      "deep_qtm": 36.82,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 96.8,
+        "d=12": 79.2,
+        "d=16": 42.4,
+        "d=20": 45.6,
+        "d=26": 43.2,
+        "WCA-25": 38.4
+      },
+      "loop_misses": 318
+    },
+    {
+      "name": "AC-large (1v FULL)",
+      "solved": 986,
+      "total": 1000,
+      "pct": 98.6,
+      "deep_qtm": 44.1,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 100.0,
+        "d=12": 100.0,
+        "d=16": 98.4,
+        "d=20": 97.6,
+        "d=26": 96.0,
+        "WCA-25": 96.8
+      }
+    },
+    {
+      "name": "AC-large (8x3)",
+      "solved": 1000,
+      "total": 1000,
+      "pct": 100.0,
+      "deep_qtm": 40.48,
+      "by_depth": {
+        "d=4": 100.0,
+        "d=8": 100.0,
+        "d=10": 100.0,
+        "d=12": 100.0,
+        "d=16": 100.0,
+        "d=20": 100.0,
+        "d=26": 100.0,
+        "WCA-25": 100.0
+      }
+    }
+  ],
+  "uniform": [
+    {
+      "name": "Magi v3.6 (1v OPEN)",
+      "solved": 3887,
+      "total": 4000,
+      "pct": 97.175,
+      "avg_qtm": 48.02,
+      "loop_misses": 23
+    },
+    {
+      "name": "Magi v3.6 (1v FULL)",
+      "solved": 3902,
+      "total": 4000,
+      "pct": 97.55,
+      "avg_qtm": 48.1
+    },
+    {
+      "name": "Magi v3.6 (8x3)",
+      "solved": 4000,
+      "total": 4000,
+      "pct": 100.0,
+      "avg_qtm": 45.9
+    },
+    {
+      "name": "AC-large (1v OPEN)",
+      "solved": 1836,
+      "total": 4000,
+      "pct": 45.9,
+      "avg_qtm": 39.02,
+      "loop_misses": 2164
+    },
+    {
+      "name": "AC-large (1v FULL)",
+      "solved": 3887,
+      "total": 4000,
+      "pct": 97.175,
+      "avg_qtm": 45.52
+    },
+    {
+      "name": "AC-large (8x3)",
+      "solved": 3999,
+      "total": 4000,
+      "pct": 99.975,
+      "avg_qtm": 43.65
+    }
+  ]
+}

@@ -12,6 +12,9 @@
   <a href="https://huggingface.co/Pratik-3706/Magi">
     <img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Download%20Safetensors%20Weights-FFD21E?style=for-the-badge&labelColor=1F2937" alt="Hugging Face Model Weights" />
   </a>
+  <a href="https://pratik-3706.github.io/Magi/">
+    <img src="https://img.shields.io/badge/Live%20Demo-Run%20in%20Browser%20(ONNX)-C9471B?style=for-the-badge&labelColor=1F2937" alt="Run Magi v3.6 in Browser" />
+  </a>
 </p>
 
 No A\*, MCTS, beam search, CFOP, Kociemba, lookup tables, or LLMs. Built in PyTorch to train on a 4 GB RTX 2050 / Colab GPU. One standalone model handles `Scramble -> Solved`, `Solved -> Pattern`, arbitrary `A -> B` Repainting, and a **100.0% exact cube-physics World Model**.
@@ -71,6 +74,12 @@ python -m scripts.solve --checkpoint checkpoints/colab_ckpts/v3.6/magi_v36_best.
 
 # Launch the live 3D web dashboard (http://127.0.0.1:8080)
 python -m scripts.solve --checkpoint checkpoints/colab_ckpts/v3.6/magi_v36_best.safetensors --ui --port 8080
+
+# Reproduce the exact equal-80-QTM benchmark (1,000 stratified + 4,000 uniform, CPU replay verified)
+python -m scripts.benchmark --models magi_v36 --suite both --out benchmarks/repro_v36.json
+
+# Reproduce head-to-head vs AlphaCube (requires `pip install alphacube`)
+python -m scripts.benchmark --models magi_v36,ac_large --suite both --out benchmarks/repro_all.json
 
 # Run tests
 python -m pytest
