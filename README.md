@@ -31,7 +31,7 @@ Evaluated with an **equal 80-QTM budget** (quarter-turn = 1 QTM, half-turn = 2 Q
 
 ![Zero-Search Equal-80-QTM Bar Comparison](src/assets/benchmark_bargraphs_1000.png)
 
-![Reproducible Equal-80-QTM & 100K Verification](benchmarks/reproducible_benchmark.png)
+![Reproducible Equal-80-QTM & 100K Verification](src/assets/reproducible_benchmark.png)
 
 ## Architecture (`MagiNet`)
 
