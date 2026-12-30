@@ -61,7 +61,44 @@ Current Cube (A) + Target Cube (B)
 
 **Presets:** `fast` (5.9M) · `medium` (24M) · `full` (66M) · `xl` (94.5M).
 
-## Usage
+## Python Package (`maginet`)
+
+Install directly via `pip` (each preset lazily downloads **only** its own SHA-256-verified `.safetensors` or `.onnx` artifact on first use — zero `pickle` loading):
+
+```bash
+pip install maginet
+# Or directly from GitHub:
+# pip install git+https://github.com/Pratik-3706/Magi.git
+```
+
+```python
+import maginet
+from maginet import magi, magi_open, magi_flash, magi_full
+
+# Default flagship (Magi v3.6 · 66.1M · 8x3 -> 100.0% solve rate)
+res = magi.solve("R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2")
+print(res.solved, res.verified, res.qtm, res.solution)
+
+# Pure neural 1-view (Magi v3.6 · 1v OPEN with Casper, zero hard masks)
+res = magi_open.solve("R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2")
+
+# Compact 62.2 MB INT8 ONNX build (fast CPU inference, no GPU required)
+res = magi_flash.solve("R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2")
+
+# Max 48-way O_h symmetry (44.0 avg QTM)
+res = magi_full.solve("R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2")
+
+# Arbitrary A -> B cube repainting (Scramble -> Checkerboard)
+res = magi.solve("R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2", target="U2 D2 R2 L2 F2 B2")
+```
+
+```bash
+# CLI usage
+maginet "R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2"
+maginet --preset flash "R U R' F2 D L2 B U2 R2 F' D2 L U B2 R' D F2 U' L2"
+```
+
+## Usage (Repo & Training)
 
 ```bash
 # Install dependencies

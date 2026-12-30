@@ -1,0 +1,10 @@
+include LICENSE README.md pyproject.toml
+recursive-include maginet *.py
+prune src
+prune scripts
+prune tests
+prune docs
+prune benchmarks
+prune paper_figures
+prune checkpoints
+global-exclude *.pyc __pycache__ *.pt *.safetensors *.onnx *.pdf *.png

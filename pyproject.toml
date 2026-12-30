@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maginet"
+version = "0.1.0"
+description = "MagiNet — Zero-search neural Rubik's Cube solver (Melchior, Balthasar & Casper)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    {name = "Pratik", email = "pratidnyakhobragade4@gmail.com"},
+]
+keywords = [
+    "rubiks-cube",
+    "neural-network",
+    "zero-search",
+    "reinforcement-learning",
+    "pytorch",
+    "onnx",
+    "maginet",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "torch>=2.1.0",
+    "safetensors>=0.4.5",
+    "huggingface_hub>=0.23.0",
+    "onnxruntime>=1.17.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Pratik-3706/Magi"
+Repository = "https://github.com/Pratik-3706/Magi"
+Documentation = "https://github.com/Pratik-3706/Magi/blob/main/PAPER.md"
+"Model Weights" = "https://huggingface.co/Pratik-3706/Magi"
+"Live Demo" = "https://pratik-3706.github.io/Magi/"
+
+[project.scripts]
+maginet = "maginet.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["maginet*"]
+exclude = ["src*", "scripts*", "tests*", "benchmarks*", "docs*", "paper_figures*", "checkpoints*"]
