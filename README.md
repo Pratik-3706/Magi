@@ -15,6 +15,9 @@
   <a href="https://pratik-3706.github.io/Magi/">
     <img src="https://img.shields.io/badge/Live%20Demo-Run%20in%20Browser%20(ONNX)-C9471B?style=for-the-badge&labelColor=1F2937" alt="Run Magi v3.6 in Browser" />
   </a>
+  <a href="PAPER.md">
+    <img src="https://img.shields.io/badge/Research%20Paper-Melchior%20%C2%B7%20Balthasar%20%C2%B7%20Casper-1D4ED8?style=for-the-badge&labelColor=1F2937" alt="Magi Research Paper" />
+  </a>
 </p>
 
 No A\*, MCTS, beam search, CFOP, Kociemba, lookup tables, or LLMs. Built in PyTorch to train on a 4 GB RTX 2050 / Colab GPU. One standalone model handles `Scramble -> Solved`, `Solved -> Pattern`, arbitrary `A -> B` Repainting, and a **100.0% exact cube-physics World Model**.
